@@ -38,6 +38,7 @@ integer, parameter :: VLENS = 128 ! vector length for a GPU kernel
 real(r8) :: tmelt   ! Melting point of water at 1 atm (K)
 real(r8) :: h2otrip ! Triple point temperature of water (K)
 real(r8) :: tboil   ! Boiling point of water at 1 atm (K)
+real(r8) :: log_tboil ! log10(tboil), set with tboil (Goff & Gratch water)
 
 real(r8) :: ttrice  ! Ice-water transition range
 
@@ -54,7 +55,10 @@ integer, parameter :: Bolton_idx = 3
 integer, parameter :: initial_default_idx = GoffGratch_idx
 integer :: default_idx = initial_default_idx
 
-!$acc declare create (epsilo, tmelt, tboil, omeps, h2otrip, ttrice)
+! log10(6.1071), the Goff & Gratch ice constant
+real(r8), parameter :: log_param = log10(6.1071_r8)
+
+!$acc declare create (epsilo, tmelt, tboil, log_tboil, omeps, h2otrip, ttrice)
 ! The selected method, read by the scalar SVP functions on the device.
 !$acc declare create (default_idx)
 
@@ -113,12 +117,13 @@ subroutine wv_sat_methods_init(kind, tmelt_in, h2otrip_in, tboil_in, &
   tmelt = tmelt_in
   h2otrip = h2otrip_in
   tboil = tboil_in
+  log_tboil = log10(tboil)
   ttrice = ttrice_in
   epsilo = epsilo_in
 
   omeps = 1._r8 - epsilo
 
-  !$acc update device (tmelt,h2otrip,tboil,ttrice,epsilo,omeps)
+  !$acc update device (tmelt,h2otrip,tboil,log_tboil,ttrice,epsilo,omeps)
 
 end subroutine wv_sat_methods_init
 
@@ -586,7 +591,7 @@ function GoffGratch_svp_water(t) result(es)
 
   ! uncertain below -70 C
   es = 10._r8**(-7.90298_r8*(tboil/t-1._r8)+ &
-       5.02808_r8*log10(tboil/t)- &
+       5.02808_r8*(log_tboil-log10(t))- &
        1.3816e-7_r8*(10._r8**(11.344_r8*(1._r8-t/tboil))-1._r8)+ &
        8.1328e-3_r8*(10._r8**(-3.49149_r8*(tboil/t-1._r8))-1._r8)+ &
        log10(1013.246_r8))*100._r8
@@ -597,7 +602,6 @@ subroutine GoffGratch_svp_water_vect(t, es, vlen)
   integer, intent(in) :: vlen
   real(r8), intent(in)  :: t(vlen)  ! Temperature in Kelvin
   real(r8), intent(out) :: es(vlen) ! SVP in Pa
-  real(r8) :: log_tboil
   integer :: i
 
   !$acc data present (t,es)
@@ -605,8 +609,6 @@ subroutine GoffGratch_svp_water_vect(t, es, vlen)
   ! Goff, J. A., and S. Gratch. “Low-Pressure Properties of Water from -160F
   ! to 212F.” Trans. Am. Soc. Heat. Vent. Eng. 52 (1946): 95–121.
   ! uncertain below -70 C
-
-  log_tboil = log10(tboil)
 
   !$acc parallel vector_length(VLENS) default(present)
   !$acc loop gang vector
@@ -630,7 +632,7 @@ function GoffGratch_svp_ice(t) result(es)
   ! good down to -100 C
   es = 10._r8**(-9.09718_r8*(h2otrip/t-1._r8)-3.56654_r8* &
        log10(h2otrip/t)+0.876793_r8*(1._r8-t/h2otrip)+ &
-       log10(6.1071_r8))*100._r8
+       log_param)*100._r8
 
 end function GoffGratch_svp_ice
 
@@ -638,7 +640,6 @@ subroutine GoffGratch_svp_ice_vect(t, es, vlen)
   integer, intent(in)   :: vlen
   real(r8), intent(in)  :: t(vlen)  ! Temperature in Kelvin
   real(r8), intent(out) :: es(vlen) ! SVP in Pa
-  real(r8), parameter :: log_param = log10(6.1071_r8)
   integer :: i
   ! good down to -100 C
 
