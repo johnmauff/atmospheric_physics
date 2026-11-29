@@ -64,7 +64,7 @@ CONTAINS
       !$acc data copyin(flw%fluxes, flw%fluxes%flux_net, flw%fluxes%flux_dn, &
       !$acc             flwc%fluxes, flwc%fluxes%flux_net) &
       !$acc      copy(fnl, fcnl, flns, flnt, flwds)
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = 1, size(fnl, 2)
          do i = 1, size(fnl, 1)
             fnl(i, k) = 0.0_kind_phys
@@ -73,7 +73,7 @@ CONTAINS
       end do
 
       ! RTE-RRTMGP convention for net is (down - up) **CAM assumes (up - down) !!
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = ktopcam, size(fnl, 2)
          do i = 1, size(fnl, 1)
             fnl(i, k) = -1._kind_phys * flw%fluxes%flux_net(i, k - ktopcam + ktoprad)
@@ -81,12 +81,14 @@ CONTAINS
          end do
       end do
 
-      !$acc parallel loop
+      !$acc parallel loop async
       do i = 1, ncol
          flns(i) = fnl(i, pverp)
          flnt(i) = fnl(i, ktopcam)
          flwds(i) = flw%fluxes%flux_dn(i, nlay+1)
       end do
+      ! OpenACC: kernels on the async queue; one wait before the data region ends
+      !$acc wait
       !$acc end data
 
    end subroutine rrtmgp_lw_calculate_fluxes_run

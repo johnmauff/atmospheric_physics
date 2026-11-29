@@ -46,7 +46,7 @@ contains
     ! set on the host); its tau array is written out.
     !$acc data copyin(aer_lw_abs, aer_lw%optical_props) copyout(aer_lw%optical_props%tau)
     ! Initialize to zero (provides zero optical depth in any extra layer)
-    !$acc parallel loop collapse(3)
+    !$acc parallel loop async collapse(3)
     do ib = 1, size(aer_lw%optical_props%tau, 3)
       do k = 1, size(aer_lw%optical_props%tau, 2)
         do i = 1, size(aer_lw%optical_props%tau, 1)
@@ -57,7 +57,7 @@ contains
 
     ! Map CAM vertical levels to RRTMGP vertical levels
     ! No band reorder needed for LW
-    !$acc parallel loop collapse(3)
+    !$acc parallel loop async collapse(3)
     do ib = 1, size(aer_lw_abs, 3)
       do k = ktoprad, size(aer_lw%optical_props%tau, 2)
         do i = 1, ncol
@@ -65,6 +65,8 @@ contains
         end do
       end do
     end do
+    ! OpenACC: kernels on the async queue; one wait before the data region ends
+    !$acc wait
     !$acc end data
 
   end subroutine rrtmgp_lw_aerosols_run

@@ -124,7 +124,7 @@ contains
       c4 = exponent_coefs(4, m)
       ! One thread per column, on the device where the cap keeps the
       ! constituent array.
-      !$acc parallel loop gang vector private(trop_mmr) &
+      !$acc parallel loop async gang vector private(trop_mmr) &
       !$acc   copyin(lat, pmid) copy(constituents)
       do i = 1, ncol
         ! The bottom layer is below the tropopause everywhere.
@@ -135,6 +135,8 @@ contains
       end do
     end do
 
+  ! OpenACC: one kernel per gas on the async queue; wait once for all of them
+  !$acc wait
   end subroutine prescribe_radiative_gas_vertical_profiles_timestep_init
 
 end module prescribe_radiative_gas_vertical_profiles

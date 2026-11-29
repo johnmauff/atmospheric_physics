@@ -54,7 +54,7 @@ subroutine rrtmgp_post_run(nlay, dolw, qrs_prime, qrl_prime, fsns, pdel, atm_opt
    ! The radiative heating rates are maintained across multiple physics timesteps
    ! as Q*dp (for energy conservation).
    !$acc data copyin(qrs_prime, qrl_prime, pdel, fsns) copyout(qrs, qrl, netsw)
-   !$acc parallel loop collapse(2)
+   !$acc parallel loop async collapse(2)
    do k = 1, size(qrs, 2)
       do i = 1, size(qrs, 1)
          qrs(i, k) = qrs_prime(i, k) * pdel(i, k)
@@ -63,10 +63,12 @@ subroutine rrtmgp_post_run(nlay, dolw, qrs_prime, qrl_prime, fsns, pdel, atm_opt
    end do
 
    ! Set the netsw to be sent to the coupler
-   !$acc parallel loop
+   !$acc parallel loop async
    do i = 1, size(netsw)
       netsw(i) = fsns(i)
    end do
+   ! OpenACC: kernels on the async queue; one wait before the data region ends
+   !$acc wait
    !$acc end data
 
    ! Downward longwave flux at the surface, on the device: the broadband

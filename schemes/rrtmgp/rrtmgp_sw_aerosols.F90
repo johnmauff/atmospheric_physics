@@ -67,7 +67,7 @@ contains
     !$acc      copyout(aer_sw%optical_props%tau, aer_sw%optical_props%ssa, aer_sw%optical_props%g)
 
     ! Initialize defaults: tau=0, ssa=1, g=0
-    !$acc parallel loop collapse(3)
+    !$acc parallel loop async collapse(3)
     do ib = 1, size(aer_sw%optical_props%tau, 3)
       do k = 1, size(aer_sw%optical_props%tau, 2)
         do i = 1, size(aer_sw%optical_props%tau, 1)
@@ -80,7 +80,7 @@ contains
 
     ! Subset to daytime columns, reorder from RRTMG band order to RRTMGP band
     ! order and map CAM vertical to RRTMGP vertical
-    !$acc parallel loop collapse(3) private(ic, kc, bc, t, tw)
+    !$acc parallel loop async collapse(3) private(ic, kc, bc, t, tw)
     do ib = 1, nswbands
       do k = ktoprad, size(aer_sw%optical_props%tau, 2)
         do i = 1, nday
@@ -111,7 +111,7 @@ contains
     end do
 
     ! Impose limits on the components
-    !$acc parallel loop collapse(3)
+    !$acc parallel loop async collapse(3)
     do ib = 1, size(aer_sw%optical_props%tau, 3)
       do k = 1, size(aer_sw%optical_props%tau, 2)
         do i = 1, size(aer_sw%optical_props%tau, 1)
@@ -122,6 +122,8 @@ contains
         end do
       end do
     end do
+    ! OpenACC: kernels on the async queue; one wait before the data region ends
+    !$acc wait
     !$acc end data
 
   end subroutine rrtmgp_sw_aerosols_run

@@ -171,14 +171,14 @@ contains
        ! The constituent indices (rad_gas_indices, set at init) are read on the
        ! host; the copies run on the device.
        !$acc data copyin(const_array) copy(rad_const_array)
-       !$acc kernels
+       !$acc kernels async
        rad_const_array = 0._kind_phys
        !$acc end kernels
 
        do gas_idx = 1, size(rad_gas_indices)
           const_idx = rad_gas_indices(gas_idx)
           if (const_idx /= int_unassigned) then
-             !$acc parallel loop collapse(2)
+             !$acc parallel loop async collapse(2)
              do k = 1, size(rad_const_array, 2)
                 do i = 1, size(rad_const_array, 1)
                    rad_const_array(i,k,gas_idx) = const_array(i,k,const_idx)
@@ -186,6 +186,8 @@ contains
              end do
           end if
        end do
+       ! OpenACC: kernels on the async queue; one wait before the data region ends
+       !$acc wait
        !$acc end data
 
    end subroutine rrtmgp_constituents_run

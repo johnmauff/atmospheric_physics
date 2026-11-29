@@ -71,14 +71,14 @@ CONTAINS
       !$acc data copyin(idxday, fsw%fluxes, fsw%fluxes%flux_net, fsw%fluxes%bnd_flux_dn, &
       !$acc             fsw%fluxes%bnd_flux_dn_dir, fswc%fluxes, fswc%fluxes%flux_net) &
       !$acc      copy(fns, fcns, fsns, fsnt, soll, sols, solld, solsd)
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = 1, size(fns, 2)
          do i = 1, size(fns, 1)
             fns(i, k) = 0.0_kind_phys
             fcns(i, k) = 0.0_kind_phys
          end do
       end do
-      !$acc parallel loop
+      !$acc parallel loop async
       do i = 1, size(fsns)
          fsns(i) = 0.0_kind_phys
          fsnt(i) = 0.0_kind_phys
@@ -89,7 +89,7 @@ CONTAINS
       end do
 
       ! Daytime columns: RRTMGP levels -> host model levels
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = ktopcam, size(fns, 2)
          do idx = 1, nday
             fns(idxday(idx), k) = fsw%fluxes%flux_net(idx, k - ktopcam + ktoprad)
@@ -97,7 +97,7 @@ CONTAINS
          end do
       end do
 
-      !$acc parallel loop
+      !$acc parallel loop async
       do i = 1, size(fsns)
          fsns(i) = fns(i, pverp)
          fsnt(i) = fns(i, ktopcam)
@@ -116,7 +116,7 @@ CONTAINS
 
       ! The following calculations are hard-coded and will need to be modified
       ! if the RRTMGP flux bands type/array ever changes
-      !$acc parallel loop private(s, s2)
+      !$acc parallel loop async private(s, s2)
       do idx = 1, nday
          s = 0.0_kind_phys
          s2 = 0.0_kind_phys
@@ -140,6 +140,8 @@ CONTAINS
          solsd(idxday(idx)) = 0.5_kind_phys * &
             (fsw%fluxes%bnd_flux_dn(idx, nlay+1, 10) - fsw%fluxes%bnd_flux_dn_dir(idx, nlay+1, 10)) + s2
       end do
+      ! OpenACC: kernels on the async queue; one wait before the data region ends
+      !$acc wait
       !$acc end data
 
    end subroutine rrtmgp_sw_calculate_fluxes_run

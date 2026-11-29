@@ -131,7 +131,7 @@ contains
     end if
 
     if (errflg == 0) then
-       !$acc parallel loop gang vector collapse(3) default(present)
+       !$acc parallel loop async gang vector collapse(3) default(present)
        do kdx = 1, pver
           do idx = 1, ncol
              do lwband = 1, nlwbands
@@ -144,10 +144,12 @@ contains
     ! add in snow
     if (errflg == 0) then
        if (do_snow) then
+          ! the helper's reduction runs on the synchronous queue
+          !$acc wait
           call interpolate_ice_optics_lw(ncol, pver, nlwbands, icswpth, des, &
                   n_g_d, g_d_eff, abs_lw_ice, tiny_in, snow_lw_abs, errmsg, errflg)
           if (errflg == 0) then
-             !$acc parallel loop gang vector collapse(3) default(present)
+             !$acc parallel loop async gang vector collapse(3) default(present)
              do kdx = 1, pver
                 do idx = 1, ncol
                    do lwband = 1, nlwbands
@@ -162,7 +164,7 @@ contains
              end do
           end if
        else
-          !$acc parallel loop gang vector collapse(3) default(present)
+          !$acc parallel loop async gang vector collapse(3) default(present)
           do kdx = 1, pver
              do idx = 1, ncol
                 do lwband = 1, nlwbands
@@ -177,10 +179,12 @@ contains
     ! add in graupel
     if (errflg == 0) then
        if (do_graupel) then
+          ! the helper's reduction runs on the synchronous queue
+          !$acc wait
           call interpolate_ice_optics_lw(ncol, pver, nlwbands, icgrauwpth, degrau, n_g_d, &
                   g_d_eff, abs_lw_ice, tiny_in, grau_lw_abs, errmsg, errflg)
           if (errflg == 0) then
-             !$acc parallel loop gang vector collapse(3) default(present)
+             !$acc parallel loop async gang vector collapse(3) default(present)
              do kdx = 1, pver
                 do idx = 1, ncol
                    do lwband = 1, nlwbands
@@ -195,7 +199,7 @@ contains
              end do
           end if
        else
-          !$acc parallel loop gang vector collapse(3) default(present)
+          !$acc parallel loop async gang vector collapse(3) default(present)
           do kdx = 1, pver
              do idx = 1, ncol
                 do lwband = 1, nlwbands
@@ -206,6 +210,8 @@ contains
        end if
     end if
 
+    ! OpenACC: kernels on the async queue; one wait before the data region ends
+    !$acc wait
     !$acc end data
     if (errflg /= 0) then
        return
