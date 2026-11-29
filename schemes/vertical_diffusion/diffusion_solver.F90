@@ -1169,7 +1169,7 @@ contains
     !$acc      copyout(tend_s, tend_u, tend_v, tend_q)
 
     ! calculate physics tendencies
-    !$acc parallel loop collapse(2)
+    !$acc parallel loop async collapse(2)
     do k = 1, pver
       do i = 1, ncol
         tend_s(i,k) = (s1(i,k) - s0(i,k)) * rdt
@@ -1177,7 +1177,7 @@ contains
         tend_v(i,k) = (v1(i,k) - v0(i,k)) * rdt
       end do
     end do
-    !$acc parallel loop collapse(3)
+    !$acc parallel loop async collapse(3)
     do m = 1, size(tend_q, 3)
       do k = 1, pver
         do i = 1, ncol
@@ -1187,7 +1187,7 @@ contains
     end do
 
     ! convert tendencies of dry constituents to dry basis
-    !$acc parallel loop collapse(3)
+    !$acc parallel loop async collapse(3)
     do m = 1, pcnst
       do k = 1, pver
         do i = 1, ncol
@@ -1198,6 +1198,8 @@ contains
       end do
     end do
 
+    ! OpenACC: kernels on the async queue; one wait before the data region ends
+    !$acc wait
     !$acc end data
 
   end subroutine vertical_diffusion_tendencies_run

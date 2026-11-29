@@ -92,19 +92,21 @@ contains
     !$acc      copyout(taux, tauy, shflux, cflux)
 
     ! Copy surface fluxes from coupler to vertical diffusion input arrays
-    !$acc parallel loop gang vector
+    !$acc parallel loop async gang vector
     do i = 1, ncol
       taux(i)   = wsx_from_coupler(i)
       tauy(i)   = wsy_from_coupler(i)
       shflux(i) = shf_from_coupler(i)
     end do
-    !$acc parallel loop gang vector collapse(2)
+    !$acc parallel loop async gang vector collapse(2)
     do m = 1, pcnst
       do i = 1, ncol
         cflux(i, m) = cflx_from_coupler(i, m)
       end do
     end do
 
+    ! OpenACC: kernels on the async queue; one wait before the data region ends
+    !$acc wait
     !$acc end data
 
     ! Set flag for updating residual stress to true

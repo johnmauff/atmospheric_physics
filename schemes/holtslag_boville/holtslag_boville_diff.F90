@@ -189,10 +189,10 @@ contains
     !$acc data copyin(t, th, q_wv, z, pmid, u, v, taux, tauy) copy(thv, ustar, rrho, s2, ri)
 
     ! virtual temperature
-    !$acc kernels
+    !$acc kernels async
     thv(:,:) = 0._kind_phys
     !$acc end kernels
-    !$acc parallel loop collapse(2)
+    !$acc parallel loop async collapse(2)
     do k = ntop, size(thv, 2)
       do i = 1, ncol
         thv(i,k) = calc_virtual_temperature(th(i,k), q_wv(i,k), zvir)
@@ -200,21 +200,21 @@ contains
     end do
 
     ! Compute ustar, Obukhov length, and kinematic surface fluxes.
-    !$acc parallel loop
+    !$acc parallel loop async
     do i = 1, ncol
       rrho(i)  = calc_ideal_gas_rrho(rair, t(i,pver), pmid(i,pver))
       ustar(i) = calc_friction_velocity(taux(i), tauy(i), rrho(i))
     end do
 
     ! Initialize output arrays outside of turbulence region to zeroes
-    !$acc kernels
+    !$acc kernels async
     s2(:,:) = 0._kind_phys
     ri(:,:) = 0._kind_phys
     !$acc end kernels
 
     ! Compute s^2 (shear squared), n^2 (brunt vaisaila frequency), and ri (Richardson number = n^2/s^2) using virtual temperature
     ! (formerly trbintd)
-    !$acc parallel loop collapse(2)
+    !$acc parallel loop async collapse(2)
     do k = ntop,nbot-1
       do i = 1,ncol
         s2(i,k) = calc_vertical_shear_squared(u(i,k), u(i,k+1), &
@@ -227,6 +227,8 @@ contains
       end do
     end do
 
+    ! OpenACC: kernels on the async queue; one wait before the data region ends
+    !$acc wait
     !$acc end data
   end subroutine hb_pbl_independent_coefficients_run
 
@@ -530,17 +532,17 @@ contains
     !$acc             prandtl_factor, unstable)
 
     ! Get atmosphere exchange coefficients
-    !$acc kernels
+    !$acc kernels async
     kvf(:ncol,:) = 0.0_kind_phys
     !$acc end kernels
-    !$acc parallel loop collapse(2)
+    !$acc parallel loop async collapse(2)
     do k = ntop+1, nbot-1
        do i = 1, ncol
           kvf(i,k+1) = max(calc_eddy_flux_coefficient(ml2_loc, ri(i, k), s2(i, k)), &
                            minimum_eddy_flux_coefficient)
        end do
     end do
-    !$acc kernels
+    !$acc kernels async
     kvf(:ncol,ntop+1) = minimum_eddy_flux_coefficient
 
     ! Compute PBL exchange coefficients (formerly austausch_pbl)
@@ -558,7 +560,7 @@ contains
     kve = 0._kind_phys
 
     ! Initialize height independent arrays
-    !$acc parallel loop
+    !$acc parallel loop async
     do i=1,ncol
       fak1(i) = ustar(i)*pblh(i)*karman
       if (unstable(i)) then
@@ -576,7 +578,7 @@ contains
     end do
 
     ! Initialize output arrays with free atmosphere values
-    !$acc parallel loop collapse(2)
+    !$acc parallel loop async collapse(2)
     do k=1, pverp
        do i=1, ncol
           kvm(i,k) = kvf(i,k)
@@ -590,7 +592,7 @@ contains
     ! layer.
     ! One thread per column, levels in their original (downward) order:
     ! ktopbl(i) is the last level found inside the PBL.
-    !$acc parallel loop gang vector private(k, zmzp, zh, zzh, phiminv, pblk, pr)
+    !$acc parallel loop async gang vector private(k, zmzp, zh, zzh, phiminv, pblk, pr)
     do i = 1, ncol
       !$acc loop seq
       do k = pver, pver-npbl_loc+2, -1
@@ -626,7 +628,7 @@ contains
     ! Check whether last allowed midpoint is within PBL
     if(is_hbr_pbl_scheme) then
       ! apply new diffusivity at entrainment zone
-      !$acc parallel loop private(k, kve)
+      !$acc parallel loop async private(k, kve)
       do i = 1,ncol
         if (bge(i) > 1.e-7_kind_phys) then
           k = ktopbl(i)
@@ -638,7 +640,7 @@ contains
     end if
 
     ! Crude estimate of tke (tke=0 above boundary layer)
-    !$acc parallel loop collapse(2)
+    !$acc parallel loop async collapse(2)
     do k = max(pverp-npbl_loc,2),pverp
       do i = 1, ncol
         if (z(i,k-1) < pblh(i)) then
@@ -648,10 +650,12 @@ contains
     end do
 
     ! Finalize
-    !$acc kernels
+    !$acc kernels async
     kvq(:ncol,:) = kvh(:ncol,:)
     !$acc end kernels
 
+    ! OpenACC: kernels on the async queue; one wait before the data region ends
+    !$acc wait
     !$acc end data
   end subroutine hb_diff_exchange_coefficients_run
 
