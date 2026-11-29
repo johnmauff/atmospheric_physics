@@ -251,13 +251,16 @@ contains
     ! from the per-point ones). The cam4 branch computes qsat per point
     ! (qsat_line, routine seq) in one kernel. Per-column passes (the
     ! inversion search) are one thread per column with levels sequential.
+    ! Kernels go on the async queue (no host read of device results here);
+    ! one wait before the data region ends. The vector qsat calls run on the
+    ! synchronous queue, so the queue is drained before them.
     !$acc data copyin(pmid, ps, temp, sst, q, cldice, phis, concld, landfrac, ocnfrac, snowh) &
     !$acc      copyout(cloud, rhcloud, cldst, rhu00, icecldf, liqcldf) &
     !$acc      copy(relhum) &
     !$acc      create(dthdpmn, es, qs, rh, theta, thetas, rpdeli, kdthdp, esl, esi)
 
     ! set defaults for rhu00 - arbitrary number larger than 1.0 (100%)
-    !$acc kernels
+    !$acc kernels async
     rhu00(:, :) = 2.0_kind_phys
     !$acc end kernels
     ! define rh perturbation in order to estimate rhdfda
@@ -280,13 +283,14 @@ contains
     ! Evaluate potential temperature and relative humidity
     if (cldfrc_ice) then
       ! If computing ice cloud fraction (CAM5+ MG Morrison and Gettelman microphysics) then water RH
+      !$acc wait
       do k = top_lev_cloudphys, pver
         call qsat_water(temp(1:ncol, k), pmid(1:ncol, k), esl(1:ncol, k), qs(1:ncol, k), ncol)
         call svp_ice_vect(temp(1:ncol, k), esi(1:ncol, k), ncol)
       end do
     else
       ! If not computing ice cloud fraction (CAM4 RK Rasch-Kristjansson microphysics) then hybrid RH,
-      !$acc parallel loop gang vector collapse(2)
+      !$acc parallel loop async gang vector collapse(2)
       do k = top_lev_cloudphys, pver
         do i = 1, ncol
           call qsat(temp(i, k), pmid(i, k), es(i, k), qs(i, k))
@@ -294,7 +298,7 @@ contains
       end do
     end if
 
-    !$acc kernels
+    !$acc kernels async
     cloud = 0._kind_phys
     icecldf = 0._kind_phys
     liqcldf = 0._kind_phys
@@ -302,7 +306,7 @@ contains
     cldst = 0._kind_phys
     !$acc end kernels
 
-    !$acc parallel loop gang vector collapse(2)
+    !$acc parallel loop async gang vector collapse(2)
     do k = top_lev_cloudphys, pver
       do i = 1, ncol
         theta(i, k) = temp(i, k)*(pref/pmid(i, k))**cappa
@@ -319,7 +323,7 @@ contains
     end do
 
     ! Initialize other temporary variables
-    !$acc parallel loop gang vector
+    !$acc parallel loop async gang vector
     do i = 1, ncol
       ! Adjust thetas(i) in the presence of non-zero ocean heights.
       ! This reduces the temperature for positive heights according to a standard lapse rate.
@@ -328,7 +332,7 @@ contains
       endif
     end do
 
-    !$acc parallel loop gang vector collapse(2)
+    !$acc parallel loop async gang vector collapse(2)
     do k = top_lev_cloudphys, pver - 1
       do i = 1, ncol
         rpdeli(i, k) = 1._kind_phys/(pmid(i, k + 1) - pmid(i, k))
@@ -338,7 +342,7 @@ contains
     ! shallow and deep convective cloudiness are calculated in the
     ! convective_cloud_cover CCPP scheme.
 #ifndef PERGRO
-    !$acc parallel loop gang vector collapse(2)
+    !$acc parallel loop async gang vector collapse(2)
     do k = top_lev_cloudphys, pver
       do i = 1, ncol
         rh(i, k) = (rh(i, k) - concld(i, k))/(1.0_kind_phys - concld(i, k))
@@ -354,7 +358,7 @@ contains
     !====================================================================
     !
     numkcld = pver
-    !$acc parallel loop gang vector collapse(2) &
+    !$acc parallel loop async gang vector collapse(2) &
     !$acc   private(rhlim, rhdif, rhwght, ttmp, icicval, rho, ncf, phi)
     do k = top_lev_cloudphys + 1, numkcld
       do i = 1, ncol
@@ -516,7 +520,7 @@ contains
       !
       ! Find most stable level below 750 mb for evaluating stratus regimes
       !
-      !$acc parallel loop gang vector private(dthdp)
+      !$acc parallel loop async gang vector private(dthdp)
       do i = 1, ncol
         ! Nothing triggers unless a stability greater than this minimum threshold is found
         dthdpmn(i) = -0.125_kind_phys
@@ -538,7 +542,7 @@ contains
 
       ! Also check between the bottom layer and the surface
       ! Only perform this check if the criteria were not met above
-      !$acc parallel loop gang vector private(dthdp)
+      !$acc parallel loop async gang vector private(dthdp)
       do i = 1, ncol
         if (kdthdp(i) .eq. 0 .and. ocnfrac(i) > 0.01_kind_phys) then
           dthdp = 100.0_kind_phys*(thetas(i) - theta(i, pver))/(ps(i) - pmid(i, pver))
@@ -549,7 +553,7 @@ contains
         end if
       end do
 
-      !$acc parallel loop gang vector private(k, kp1, strat)
+      !$acc parallel loop async gang vector private(k, kp1, strat)
       do i = 1, ncol
         if (kdthdp(i) /= 0) then
           k = kdthdp(i)
@@ -567,7 +571,7 @@ contains
       end do
     end if  ! .not.inversion_cld_off
 
-    !$acc parallel loop gang vector collapse(2)
+    !$acc parallel loop async gang vector collapse(2)
     do k = top_lev_cloudphys, pver
       do i = 1, ncol
         ! which is greater; standard layered cloud amount or stratocumulus diagnosis
@@ -579,6 +583,7 @@ contains
       end do
     end do
 
+    !$acc wait
     !$acc end data
 
   end subroutine compute_cloud_fraction_run

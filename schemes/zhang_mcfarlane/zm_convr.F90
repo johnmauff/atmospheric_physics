@@ -469,19 +469,19 @@ subroutine zm_convr_run(     ncol    ,pver    , &
 ! initialize necessary arrays.
 ! zero out variables not used in cam
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = 1,size(qtnd,2)
       do i = 1,size(qtnd,1)
          qtnd(i,k) = 0._kind_phys
       end do
    end do
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = 1,size(heat,2)
       do i = 1,size(heat,1)
          heat(i,k) = 0._kind_phys
       end do
    end do
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = 1,size(mcon,2)
       do i = 1,size(mcon,1)
          mcon(i,k) = 0._kind_phys
@@ -494,7 +494,7 @@ subroutine zm_convr_run(     ncol    ,pver    , &
 !
 ! initialize convective tendencies
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = 1,pver
       do i = 1,ncol
          mu(i,k) = 0._kind_phys
@@ -516,7 +516,7 @@ subroutine zm_convr_run(     ncol    ,pver    , &
       end do
    end do
 
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,ncol
       rliq(i) = 0._kind_phys
       prec(i) = 0._kind_phys
@@ -535,7 +535,7 @@ subroutine zm_convr_run(     ncol    ,pver    , &
       pf(i,pver+1) = paph(i,pver+1)*0.01_kind_phys
       zf(i,pver+1) = zi(i,pver+1) + zs(i)
    end do
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = 1,pver
       do i = 1,ncol
          p(i,k) = pap(i,k)*0.01_kind_phys
@@ -545,7 +545,7 @@ subroutine zm_convr_run(     ncol    ,pver    , &
       end do
    end do
 !
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,ncol
       !$acc loop seq
       do k = pver - 1,msg + 1,-1
@@ -557,7 +557,7 @@ subroutine zm_convr_run(     ncol    ,pver    , &
 ! of precipitation (through change in storage).
 ! define dry static energy (normalized by cp).
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = 1,pver
       do i = 1,ncol
          q(i,k) = qh(i,k)
@@ -586,12 +586,16 @@ subroutine zm_convr_run(     ncol    ,pver    , &
 ! (require cape.gt. 0 and lel<lcl as minimum conditions).
 ! The gather keeps the column order: one sequential device loop. lengath comes back
 ! to the host for the loop bounds below.
+! OpenACC: compute constructs go on the async queue; the host waits only
+! before a construct whose result it reads (this gather, the host-scalar
+! reductions) and before each end data (temporaries freed, results copied out).
 !
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,size(ideep)
       ideep(i) = 0
    end do
    lengath = 0
+   !$acc wait
    !$acc serial default(present) copy(lengath)
    do i=1,ncol
       if (cape(i) > capelmt) then
@@ -606,7 +610,7 @@ subroutine zm_convr_run(     ncol    ,pver    , &
 !
 ! obtain gathered arrays necessary for ensuing calculations.
 !
-      !$acc parallel loop collapse(2) default(present)
+      !$acc parallel loop async collapse(2) default(present)
       do k = 1,pver
          do i = 1,lengath
             dp(i,k) = 0.01_kind_phys*dpp(ideep(i),k)
@@ -623,7 +627,7 @@ subroutine zm_convr_run(     ncol    ,pver    , &
          end do
       end do
 !
-      !$acc parallel loop default(present)
+      !$acc parallel loop async default(present)
       do i = 1,lengath
          zfg(i,pver+1) = zf(ideep(i),pver+1)
          capeg(i) = cape(ideep(i))
@@ -637,7 +641,7 @@ subroutine zm_convr_run(     ncol    ,pver    , &
 ! calculate sub-cloud layer pressure "thickness" for use in
 ! closure and tendency routines.
 !
-      !$acc parallel loop default(present)
+      !$acc parallel loop async default(present)
       do i = 1,lengath
          !$acc loop seq
          do k = msg + 1,pver
@@ -651,7 +655,7 @@ subroutine zm_convr_run(     ncol    ,pver    , &
 ! values, as well as interfacial values for (q,s) used in
 ! subsequent routines.
 !
-      !$acc parallel loop collapse(2) default(present) private(sdifr, qdifr)
+      !$acc parallel loop async collapse(2) default(present) private(sdifr, qdifr)
       do k = msg + 2,pver
          do i = 1,lengath
             sdifr = 0._kind_phys
@@ -690,7 +694,7 @@ subroutine zm_convr_run(     ncol    ,pver    , &
 !
 ! convert detrainment from units of "1/m" to "1/mb".
 !
-      !$acc parallel loop collapse(2) default(present)
+      !$acc parallel loop async collapse(2) default(present)
       do k = msg + 1,pver
          do i = 1,lengath
             du   (i,k) = du   (i,k)* (zfg(i,k)-zfg(i,k+1))/dp(i,k)
@@ -717,7 +721,7 @@ subroutine zm_convr_run(     ncol    ,pver    , &
 ! If no_deep_pbl = .true., don't allow convection entirely
 ! within PBL (suggestion of Bjorn Stevens, 8-2000)
 !
-      !$acc parallel loop default(present)
+      !$acc parallel loop async default(present)
       do i=1,lengath
          mumax(i) = 0
          !$acc loop seq
@@ -734,7 +738,7 @@ subroutine zm_convr_run(     ncol    ,pver    , &
          end if
       end do
 
-      !$acc parallel loop collapse(2) default(present)
+      !$acc parallel loop async collapse(2) default(present)
       do k=msg+1,pver
          do i=1,lengath
             mu   (i,k)  = mu   (i,k)*mb(i)
@@ -763,7 +767,7 @@ subroutine zm_convr_run(     ncol    ,pver    , &
 ! gather back temperature and mixing ratio.
 ! (ideep holds distinct columns, so the scatter has no conflicts.)
 !
-      !$acc parallel loop collapse(2) default(present)
+      !$acc parallel loop async collapse(2) default(present)
       do k = msg + 1,pver
          do i = 1,lengath
 !
@@ -786,7 +790,7 @@ subroutine zm_convr_run(     ncol    ,pver    , &
 ! Compute reserved liquid (not yet in cldliq) for energy integrals.
 ! Treat rliq as flux out bottom, to be added back later.
 !
-      !$acc parallel loop default(present)
+      !$acc parallel loop async default(present)
       do i = 1,ncol
          !$acc loop seq
          do k = pver,msg + 1,-1
@@ -801,7 +805,7 @@ subroutine zm_convr_run(     ncol    ,pver    , &
       end do
 
 ! Convert mass flux from reported mb s-1 to kg m-2 s-1
-      !$acc parallel loop collapse(2) default(present)
+      !$acc parallel loop async collapse(2) default(present)
       do k = 1,pverp
          do i = 1,ncol
             mcon(i,k) = mcon(i,k) * 100._kind_phys / gravit
@@ -809,6 +813,7 @@ subroutine zm_convr_run(     ncol    ,pver    , &
       end do
    end if
 
+   !$acc wait
    !$acc end data
 
    return
@@ -957,7 +962,7 @@ subroutine buoyan_dilute(  ncol   ,pver    , &
    !$acc             hmn_lev, dp_lev, hmn_zdp, q_zdp, parcel_dz, parcel_ztop, parcel_dp, &
    !$acc             parcel_hdp, parcel_qdp, pbl_dz, ql, hpar, qpar)
 
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do n = 1,5
       do i = 1,ncol
          lelten(i,n) = pver
@@ -965,7 +970,7 @@ subroutine buoyan_dilute(  ncol   ,pver    , &
       end do
    end do
 !
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,ncol
       lon(i) = pver
       knt(i) = 0
@@ -985,7 +990,7 @@ subroutine buoyan_dilute(  ncol   ,pver    , &
 
 !!! Initialize tv and buoy for output.
 !!! tv=tv : tpv=tpv : qstp=q : buoy=0.
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = 1,pver
       do i = 1,ncol
          tp(i,k) = t(i,k)
@@ -1009,7 +1014,7 @@ subroutine buoyan_dilute(  ncol   ,pver    , &
 if (lparcel_pbl) then
 
 ! Vertical profile of MSE and pressure weighted of the same.
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = 1,pver
       do i = 1,ncol
          hmn_lev(i,k) = cp*t(i,k) + grav*z(i,k) + rl*q(i,k)
@@ -1022,7 +1027,7 @@ if (lparcel_pbl) then
 
 ! Mix profile over vertical length scale of 0.5*PBLH.
 
-   !$acc parallel loop default(present) private(ipar, dp_zfrac)
+   !$acc parallel loop async default(present) private(ipar, dp_zfrac)
    do i = 1,ncol ! Loop columns
       !$acc loop seq
       do k = pver,msg + 1,-1
@@ -1053,7 +1058,7 @@ else ! Default method finding level of MSE maximum (nlev sensitive though)
     ! set "launching" level(mx) to be at maximum moist static energy.
     ! search for this level stops at planetary boundary layer top.
     !
-    !$acc parallel loop default(present)
+    !$acc parallel loop async default(present)
     do i = 1,ncol
        !$acc loop seq
        do k = pver,msg + 1,-1
@@ -1081,7 +1086,7 @@ if (lparcel_pbl) then
 ! For parcel dilute need to invert hpar and qpar.
 ! Now need to supply ql(i) as it is mixed parcel version, just q(i,max(i)) in default
 
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,ncol             ! Initialise LCL variables.
       lcl(i) = mx(i)
       tl(i) = (hpar(i)-rl*qpar(i)-grav*parcel_ztop(i))/cp
@@ -1091,7 +1096,7 @@ if (lparcel_pbl) then
 
 else
 
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,ncol
       lcl(i) = mx(i)
       tl(i) = t(i,mx(i))
@@ -1119,7 +1124,7 @@ end if ! Mixed parcel properties
 ! no deep convection is permitted (ensuing calculations
 ! skipped and cape retains initialized value of zero).
 !
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,ncol
       plge600(i) = pl(i).ge.600._kind_phys ! Just change to always allow buoy calculation.
    end do
@@ -1127,7 +1132,7 @@ end if ! Mixed parcel properties
 !
 ! Main buoyancy calculation.
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = pver,msg + 1,-1
       do i=1,ncol
          if (k <= mx(i) .and. plge600(i)) then   ! Define buoy from launch level to cloud top.
@@ -1143,7 +1148,7 @@ end if ! Mixed parcel properties
 
 
 !
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,ncol
       !$acc loop seq
       do k = msg + 2,pver
@@ -1158,7 +1163,7 @@ end if ! Mixed parcel properties
 !
 ! calculate convective available potential energy (cape).
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do n = 1,num_cin
       do i = 1,ncol
          !$acc loop seq
@@ -1175,7 +1180,7 @@ end if ! Mixed parcel properties
 ! and use it as the final cape, april 26, 1995
 ! put lower bound on cape for diagnostic purposes.
 !
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,ncol
       !$acc loop seq
       do n = 1,num_cin
@@ -1187,6 +1192,7 @@ end if ! Mixed parcel properties
       cape(i) = max(cape(i), 0._kind_phys)
    end do
 
+   !$acc wait
    !$acc end data
 !
    return
@@ -1316,7 +1322,7 @@ tscool = 0.0_kind_phys   ! Temp at which water loading freezes in the cloud.
 !$acc data create(tmix, qtmix, qsmix, smix, xsh2o, ds_xsh2o, ds_freeze, mp, qtp, sp, &
 !$acc             sp0, qtp0, mp0, fail_rcall, fail_p, fail_tfg, fail_qt, fail_qst, fail_s)
 
-!$acc parallel loop collapse(2) default(present)
+!$acc parallel loop async collapse(2) default(present)
 do k = 1, pver
    do i = 1, ncol
       qtmix(i,k) = 0._kind_phys
@@ -1327,7 +1333,7 @@ do k = 1, pver
    end do
 end do
 
-!$acc parallel loop default(present)
+!$acc parallel loop async default(present)
 do i = 1, ncol
    qtp0(i) = 0._kind_phys
    sp0(i)  = 0._kind_phys
@@ -1340,7 +1346,7 @@ end do
 
 ! **** Begin loops ****
 
-!$acc parallel loop default(present) &
+!$acc parallel loop async default(present) &
 !$acc private(dp, qtenv, tenv, penv, senv, dpdz, dzdp, dmpdp, tfguess, rcall, converged, &
 !$acc         qxsk, qxskp1, dqxsdp, dsdp, dqtdp, slcl, qtlcl, qslcl)
 do i=1,ncol
@@ -1484,7 +1490,7 @@ end do ! Columns loop
 
 
 
-!$acc parallel loop default(present) private(ii, new_s, new_q, tfguess, rcall, converged)
+!$acc parallel loop async default(present) private(ii, new_s, new_q, tfguess, rcall, converged)
 do i=1,ncol
    !$acc loop seq
    do k = pver, msg+1, -1
@@ -1576,6 +1582,7 @@ end do ! Loop for columns
 
 ! Report the first column with a non-converged entropy inversion (on the host)
 nfail = 0
+!$acc wait
 !$acc parallel loop default(present) reduction(+:nfail)
 do i = 1, ncol
    if (fail_rcall(i) /= 0) nfail = nfail + 1
@@ -1594,6 +1601,7 @@ if (nfail > 0) then
    end do
 end if
 
+!$acc wait
 !$acc end data
 
 100 format (A,I4,I4,7(A,F6.2))
@@ -1888,7 +1896,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
    !$acc      create(eps0, rmue, zuef, zdef, epsm, ratmjb, est, totpcp, totevp, alfa) &
    !$acc      create(totfrz, frz, tmplel, doit, done)
 
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       ftemp(i) = 0._kind_phys
       expnum(i) = 0._kind_phys
@@ -1898,7 +1906,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 !
 !jr Change from msg+1 to 1 to prevent blowup
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = 1,pver
       do i = 1,il2g
          dz(i,k) = zf(i,k) - zf(i,k+1)
@@ -1908,7 +1916,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 !
 ! initialize many output and work variables to zero
 !
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       !$acc loop seq
       do k = 1,pver
@@ -1955,7 +1963,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 !
 !jr Set to zero things which make this routine blow up
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k=1,msg
       do i=1,il2g
          rprd(i,k) = 0._kind_phys
@@ -1965,7 +1973,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 ! interpolate the layer values of qst, hsat and gamma to
 ! layer interfaces
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = 1, msg+1
       do i = 1,il2g
          hsthat(i,k) = hsat(i,k)
@@ -1973,12 +1981,12 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
          gamhat(i,k) = gamma(i,k)
       end do
    end do
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       totpcp(i) = 0._kind_phys
       totevp(i) = 0._kind_phys
    end do
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = msg + 2,pver
       do i = 1,il2g
          if (abs(qst(i,k-1)-qst(i,k)) > 1.E-6_kind_phys) then
@@ -1999,11 +2007,11 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 ! initialize cloud top to highest plume top.
 !jr changed hard-wired 4 to limcnv+1 (not to exceed pver)
 !
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,ncol
       jt(i) = pver
    end do
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       jt(i) = max(lel(i),limcnv+1)
       jt(i) = min(jt(i),pver)
@@ -2015,7 +2023,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 ! find the level of minimum hsat, where detrainment starts
 !
 
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       !$acc loop seq
       do k = msg + 1,pver
@@ -2025,7 +2033,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
          end if
       end do
    end do
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       j0(i) = min(j0(i),jb(i)-2)
       j0(i) = max(j0(i),jt(i)+2)
@@ -2037,7 +2045,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 !
 ! Initialize certain arrays inside cloud
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = msg + 1,pver
       do i = 1,il2g
          if (k >= jt(i) .and. k <= jb(i)) then
@@ -2051,7 +2059,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 ! compute taylor series for approximate eps(z) below
 ! *********************************************************
 !
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       !$acc loop seq
       do k = pver - 1,msg + 1,-1
@@ -2069,11 +2077,11 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 !
 ! re-initialize hmin array for ensuing calculation.
 !
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       hmin(i) = 1.E6_kind_phys
    end do
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       !$acc loop seq
       do k = msg + 1,pver
@@ -2088,7 +2096,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 ! compute approximate eps(z) using above taylor series
 ! *********************************************************
 !
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       !$acc loop seq
       do k = msg + 2,pver
@@ -2114,13 +2122,13 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
          end if
       end do
    end do
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       if (j0(i) < jb(i)) then
          if (f(i,j0(i)) < 1.E-6_kind_phys .and. f(i,j0(i)+1) > f(i,j0(i))) j0(i) = j0(i) + 1
       end if
    end do
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       !$acc loop seq
       do k = msg + 2,pver
@@ -2129,7 +2137,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
          end if
       end do
    end do
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       eps0(i) = f(i,j0(i))
       eps(i,jb(i)) = eps0(i)
@@ -2137,7 +2145,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 !
 ! This is set to match the Rasch and Kristjansson paper
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = pver,msg + 1,-1
       do i = 1,il2g
          if (k >= j0(i) .and. k <= jb(i)) then
@@ -2145,7 +2153,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
          end if
       end do
    end do
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = pver,msg + 1,-1
       do i = 1,il2g
          if (k < j0(i) .and. k >= jt(i)) eps(i,k) = f(i,k)
@@ -2160,7 +2168,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 ! and moist static energy hu.
 ! here and below mu, eu,du, md and ed are all normalized by mb
 !
-      !$acc parallel loop default(present)
+      !$acc parallel loop async default(present)
       do i = 1,il2g
          if (eps0(i) > 0._kind_phys) then
             mu(i,jb(i)) = 1._kind_phys
@@ -2169,7 +2177,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 
          tmplel(i) = jt(i)
       end do
-      !$acc parallel loop default(present)
+      !$acc parallel loop async default(present)
       do i = 1,il2g
          !$acc loop seq
          do k = pver,msg + 1,-1
@@ -2185,12 +2193,13 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 
       khighest = pverp
       klowest = 1
+      !$acc wait
       !$acc parallel loop default(present) reduction(min:khighest) reduction(max:klowest)
       do i=1,il2g
          khighest = min(khighest,lel(i))
          klowest = max(klowest,jb(i))
       end do
-      !$acc parallel loop default(present)
+      !$acc parallel loop async default(present)
       do i = 1,il2g
          !$acc loop seq
          do k = klowest-1,khighest,-1
@@ -2211,7 +2220,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 ! reset cloud top index beginning from two layers above the
 ! cloud base (i.e. if cloud is only one layer thick, top is not reset
 !
-      !$acc parallel loop default(present)
+      !$acc parallel loop async default(present)
       do i=1,il2g
          doit(i) = .true.
          totfrz(i)= 0._kind_phys
@@ -2220,7 +2229,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
             totfrz(i)= totfrz(i)+ frz(i,k)*dz(i,k)
          end do
       end do
-      !$acc parallel loop default(present)
+      !$acc parallel loop async default(present)
       do i=1,il2g
          !$acc loop seq
          do k=klowest-2,khighest-1,-1
@@ -2242,7 +2251,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
          end do
       end do
 
-      !$acc parallel loop default(present)
+      !$acc parallel loop async default(present)
       do i = 1,il2g
          !$acc loop seq
          do k = pver,msg + 1,-1
@@ -2260,11 +2269,11 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
          end do
       end do
 
-      !$acc parallel loop default(present)
+      !$acc parallel loop async default(present)
       do i = 1,il2g
          done(i) = .false.
       end do
-      !$acc parallel loop default(present) private(tu, estu, qstu)
+      !$acc parallel loop async default(present) private(tu, estu, qstu)
       do i = 1,il2g
          !$acc loop seq
          do k = pver,msg + 2,-1
@@ -2286,7 +2295,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
             end if
          end do
       end do
-      !$acc parallel loop collapse(2) default(present)
+      !$acc parallel loop async collapse(2) default(present)
       do k = msg + 2,pver
          do i = 1,il2g
             if ((k > jt(i) .and. k <= jlcl(i)) .and. eps0(i) > 0._kind_phys) then
@@ -2298,12 +2307,12 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
       end do
 
 ! compute condensation in updraft
-      !$acc parallel loop default(present)
+      !$acc parallel loop async default(present)
       do i = 1,il2g
          tmplel(i) = jb(i)
       end do
 
-      !$acc parallel loop collapse(2) default(present)
+      !$acc parallel loop async collapse(2) default(present)
       do k = pver,msg + 2,-1
          do i = 1,il2g
              if (k >= jt(i) .and. k < tmplel(i) .and. eps0(i) > 0._kind_phys) then
@@ -2325,7 +2334,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 !    mu, ql are interface quantities
 !    cu, du, eu, rprd are midpoint quantites
 
-         !$acc parallel loop default(present) private(ql1)
+         !$acc parallel loop async default(present) private(ql1)
          do i = 1,il2g
             !$acc loop seq
             do k = pver,msg + 2,-1
@@ -2353,7 +2362,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 ! scale down downward mass flux profile so that net flux
 ! (up-down) at cloud base in not negative.
 !
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
 !
 ! in normal downdraft strength run alfa=0.2.  In test4 alfa=0.1
@@ -2368,7 +2377,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
          md(i,jd(i)) = -alfa(i)*epsm(i)/eps0(i)
       end if
    end do
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       !$acc loop seq
       do k = msg + 1,pver
@@ -2379,7 +2388,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
       end do
    end do
 
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       !$acc loop seq
       do k = msg + 1,pver
@@ -2391,7 +2400,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
    end do
 
    small = 1.e-20_kind_phys
-   !$acc parallel loop default(present) private(mdt)
+   !$acc parallel loop async default(present) private(mdt)
    do i = 1,il2g
       !$acc loop seq
       do k = msg + 1,pver
@@ -2405,7 +2414,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
 !
 ! calculate updraft and downdraft properties.
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = msg + 2,pver
       do i = 1,il2g
          if ((k >= jd(i) .and. k <= jb(i)) .and. eps0(i) > 0._kind_phys .and. jd(i) < jb(i)) then
@@ -2415,13 +2424,13 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
       end do
    end do
 
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       qd(i,jd(i)) = qds(i,jd(i))
       sd(i,jd(i)) = (hd(i,jd(i)) - rl*qd(i,jd(i)))/cp
    end do
 !
-   !$acc parallel loop default(present) private(mdt)
+   !$acc parallel loop async default(present) private(mdt)
    do i = 1,il2g
       !$acc loop seq
       do k = msg + 2,pver
@@ -2435,7 +2444,7 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
          end if
       end do
    end do
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       totevp(i) = totevp(i) + md(i,jd(i))*qd(i,jd(i)) - md(i,jb(i))*qd(i,jb(i))
    end do
@@ -2451,13 +2460,13 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
       end do
    endif
 
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = 1,il2g
       totpcp(i) = max(totpcp(i),0._kind_phys)
       totevp(i) = max(totevp(i),0._kind_phys)
    end do
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = msg + 2,pver
       do i = 1,il2g
          if (totevp(i) > 0._kind_phys .and. totpcp(i) > 0._kind_phys) then
@@ -2477,13 +2486,14 @@ subroutine cldprp(ncol   ,pver    ,pverp   ,cpliq   , &
    end do
 
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = msg + 1,pver
       do i = 1,il2g
          mc(i,k) = mu(i,k) + md(i,k)
       end do
    end do
 !
+   !$acc wait
    !$acc end data
    return
 end subroutine cldprp
@@ -2575,7 +2585,7 @@ subroutine closure(ncol   ,pver, &
    !$acc data create(dtpdt, dqsdtp, dtmdt, dqmdt, dboydt, thetavp, thetavm, dtbdt, dqbdt) &
    !$acc      create(dtldt, dadt)
 
-   !$acc parallel loop default(present) private(eb, debdt)
+   !$acc parallel loop async default(present) private(eb, debdt)
    do i = il1g,il2g
       mb(i) = 0._kind_phys
       eb = p(i,mx(i))*q(i,mx(i))/ (eps1+q(i,mx(i)))
@@ -2590,7 +2600,7 @@ subroutine closure(ncol   ,pver, &
 !
 !   dtmdt and dqmdt are cumulus heating and drying.
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = msg + 1,pver
       do i = il1g,il2g
          dtmdt(i,k) = 0._kind_phys
@@ -2598,7 +2608,7 @@ subroutine closure(ncol   ,pver, &
       end do
    end do
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = msg + 1,pver - 1
       do i = il1g,il2g
          if (k == jt(i)) then
@@ -2611,7 +2621,7 @@ subroutine closure(ncol   ,pver, &
    end do
 !
    beta = 0._kind_phys
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = msg + 1,pver - 1
       do i = il1g,il2g
          if (k > jt(i) .and. k < mx(i)) then
@@ -2627,7 +2637,7 @@ subroutine closure(ncol   ,pver, &
       end do
    end do
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = msg + 1,pver
       do i = il1g,il2g
          if (k >= lel(i) .and. k <= lcl(i)) then
@@ -2651,7 +2661,7 @@ subroutine closure(ncol   ,pver, &
       end do
    end do
 !
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = msg + 1,pver
       do i = il1g,il2g
          if (k > lcl(i) .and. k < mx(i)) then
@@ -2673,6 +2683,7 @@ subroutine closure(ncol   ,pver, &
    ! kmin, kmax: minval/maxval over the columns (same values as before)
    kmin = huge(kmin)
    kmax = -huge(kmax)
+   !$acc wait
    !$acc parallel loop default(present) reduction(min:kmin) reduction(max:kmax)
    do i = il1g,il2g
       dadt(i)  = 0._kind_phys
@@ -2680,7 +2691,7 @@ subroutine closure(ncol   ,pver, &
       kmax = max(kmax, mx(i))
    end do
    kmax = kmax - 1
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = il1g,il2g
       !$acc loop seq
       do k = kmin, kmax
@@ -2689,12 +2700,13 @@ subroutine closure(ncol   ,pver, &
          endif
       end do
    end do
-   !$acc parallel loop default(present) private(dltaa)
+   !$acc parallel loop async default(present) private(dltaa)
    do i = il1g,il2g
       dltaa = -1._kind_phys* (cape(i)-capelmt)
       if (dadt(i) /= 0._kind_phys) mb(i) = max(dltaa/tau/dadt(i),0._kind_phys)
    end do
 
+   !$acc wait
    !$acc end data
 !
    return
@@ -2759,7 +2771,7 @@ subroutine q1q2_pjr(ncol   ,pver    ,latice  ,&
    real(kind_phys) rl
 !-------------------------------------------------------------------
    ! OpenACC: the arguments are present on the device (zm_convr_run's data region).
-   !$acc parallel loop collapse(2) default(present)
+   !$acc parallel loop async collapse(2) default(present)
    do k = msg + 1,pver
       do i = il1g,il2g
          dsdt(i,k) = 0._kind_phys
@@ -2773,6 +2785,7 @@ subroutine q1q2_pjr(ncol   ,pver    ,latice  ,&
 !
    ktm = pver
    kbm = pver
+   !$acc wait
    !$acc parallel loop default(present) reduction(min:ktm) reduction(min:kbm)
    do i = il1g, il2g
       ktm = min(ktm,jt(i))
@@ -2781,7 +2794,7 @@ subroutine q1q2_pjr(ncol   ,pver    ,latice  ,&
 
    ! ktm is the highest cloud top over all gathered columns: below their own top,
    ! columns get tendencies from this loop too, so the bound stays the global one.
-   !$acc parallel loop collapse(2) default(present) private(emc)
+   !$acc parallel loop async collapse(2) default(present) private(emc)
    do k = ktm,pver-1
       do i = il1g,il2g
          emc = -cu (i,k)               &         ! condensation in updraft
@@ -2807,7 +2820,7 @@ subroutine q1q2_pjr(ncol   ,pver    ,latice  ,&
    end do
 
 !
-   !$acc parallel loop default(present)
+   !$acc parallel loop async default(present)
    do i = il1g,il2g
       !$acc loop seq
       do k = kbm,pver
