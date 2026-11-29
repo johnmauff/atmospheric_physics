@@ -402,7 +402,7 @@ contains
     !---------------------------------------------------
     ! Initialize output tendencies
     !---------------------------------------------------
-    !$acc kernels
+    !$acc kernels async
     cmfdt   (:ncol,:)     = 0._kind_phys
     cmfdq   (:ncol,:)     = 0._kind_phys
     cmfmc_sh(:ncol,:)     = 0._kind_phys
@@ -422,7 +422,7 @@ contains
     if(pcnst > 1) then
       ! set dq for passive tracer transport from q as temporary...
       ! except for water vapor
-      !$acc parallel loop gang vector collapse(3)
+      !$acc parallel loop async gang vector collapse(3)
       do m = 1, pcnst
         do k = 1, pver
           do i = 1, ncol
@@ -442,7 +442,7 @@ contains
 
     ! convect_shallow.F90 is not linked to pbuf tpert and always sets to zero.
     ! "This field probably should reference the pbuf tpert field but it doesnt"
-    !$acc kernels
+    !$acc kernels async
     tpert(:ncol) = 0.0_kind_phys
     !$acc end kernels
 
@@ -450,14 +450,14 @@ contains
     ! Preparation of working arrays
     !---------------------------------------------------
     ! Move temperature and moisture into working storage
-    !$acc parallel loop gang vector collapse(2)
+    !$acc parallel loop async gang vector collapse(2)
     do k=limcnv,pver
        do i=1,ncol
           tb (i,k) = t(i,k)
           shb(i,k) = q(i,k,const_wv_idx)
        end do
     end do
-    !$acc parallel loop gang vector collapse(2)
+    !$acc parallel loop async gang vector collapse(2)
     do k=1,pver
        do i=1,ncol
           icwmr(i,k) = 0._kind_phys
@@ -465,7 +465,7 @@ contains
     end do
 
     ! Compute sb,hb,shbs,hbs (qsat per point: qsat_line, routine seq)
-    !$acc parallel loop gang vector collapse(2)
+    !$acc parallel loop async gang vector collapse(2)
     do k=limcnv,pver
        do i=1,ncol
           call qsat(tb(i,k), pmid(i,k), estemp(i,k), shbs(i,k), gam=gam(i,k))
@@ -476,7 +476,7 @@ contains
     end do
 
     ! Compute sbh, shbh
-    !$acc parallel loop gang vector collapse(2)
+    !$acc parallel loop async gang vector collapse(2)
     do k=limcnv+1,pver
        do i=1,ncol
           sbh (i,k) = 0.5_kind_phys*(sb(i,k-1) + sb(i,k))
@@ -485,7 +485,7 @@ contains
        end do
     end do
 
-    !$acc parallel loop gang vector
+    !$acc parallel loop async gang vector
     do i=1,ncol
        ! Specify properties at top of model (not used, but filling anyway)
        sbh (i,limcnv) = sb(i,limcnv)
@@ -502,6 +502,7 @@ contains
     if(debug_verbose) then
       ! Approximate vertical integral of moist static energy and total
       ! precipitable water of column 1, summed on the device (pdel stays there)
+      !$acc wait
       !$acc serial copyout(hsum1, qsum1)
       hsum1 = 0.0_kind_phys
       qsum1 = 0.0_kind_phys
@@ -510,6 +511,7 @@ contains
         qsum1 = qsum1 + pdel(1,k)*rgrav*shb(1,k)
       end do
       !$acc end serial
+      !$acc wait
       !$acc update self(hb, shb, shbs, shbh, sbh, hbh, cmfmc_sh, cmfsl, cmflq, tb, sb, hbs, &
       !$acc             cmfdt, cmfdq, cmfdqr, prec)
       ! DEBUG DIAGNOSTICS - Output initial thermodynamic profile
@@ -532,7 +534,7 @@ contains
     ! Begin moist convective mass flux adjustment procedure.
     ! Formalism ensures that negative cloud liquid water can never occur
     !---------------------------------------------------
-    !$acc parallel loop gang vector &
+    !$acc parallel loop async gang vector &
     !$acc   private(k, qprime, tprime, pblhgt, fac1, qsattp, shprme, dz, temp1, b1, b2, &
     !$acc           temp2, temp3, g, tmass, denom, qtest1, qtest2, fslkp, fslkm, fqlkp, &
     !$acc           fqlkm, m, botflx, topflx, efac1, efac2, efac3, rpdkp1, rpdk, rpdkm1, &
@@ -929,6 +931,7 @@ contains
     if(debug_verbose) then
       ! DEBUG DIAGNOSTICS - output thermodynamic perturbation information
       ! (recorded in the kernel above; same order and values as per level)
+      !$acc wait
       !$acc update self(dbg_vals, convect_dbg)
       do k = pver-1,limcnv+1,-1
         write(iulog,8090) k+1,dbg_vals(1,k),dbg_vals(2,k),dbg_vals(3,k)
@@ -944,7 +947,7 @@ contains
     ! Set output q tendencies...
     ! ...for water vapor
     ! ...for other tracers from passive tracer transport
-    !$acc parallel loop gang vector collapse(3)
+    !$acc parallel loop async gang vector collapse(3)
     do m = 1, pcnst
       do k = 1, pver
         do i = 1, ncol
@@ -957,7 +960,7 @@ contains
       end do
     enddo
 
-    !$acc parallel loop gang vector
+    !$acc parallel loop async gang vector
     do i=1,ncol
        ! Kludge to prevent cnb_sh-cnt_sh from being zero (in the event
        ! someone decides that they want to divide by this quantity)
@@ -983,6 +986,7 @@ contains
 
     if(debug_verbose) then
       ! The same integrals after adjustment, summed on the device
+      !$acc wait
       !$acc serial copyout(hsum2, qsum2)
       hsum2 = 0.0_kind_phys
       qsum2 = 0.0_kind_phys
@@ -991,6 +995,7 @@ contains
         qsum2 = qsum2 + pdel(1,k)*rgrav*shb(1,k)
       end do
       !$acc end serial
+      !$acc wait
       !$acc update self(shb, shbs, shbh, sbh, hbh, cmfmc_sh, cmfsl, cmflq, tb, sb, hb, hbs, &
       !$acc             cmfdt, cmfdq, cmfdqr, prec)
       ! DEBUG DIAGNOSTICS - show final result
@@ -1015,6 +1020,8 @@ contains
       enddo
     endif
 
+    ! OpenACC: kernels on the async queue; one wait before the data region ends
+    !$acc wait
     !$acc end data
 
     ! Diagnostic use format strings

@@ -176,6 +176,7 @@ subroutine zm_conv_convtran_run(ncol, pver, &
 ! Find the highest level top and bottom levels of convection
    ktm = pver
    kbm = pver
+   !$acc wait
    !$acc parallel loop reduction(min:ktm, kbm)
    do i = il1g, il2g
       ktm = min(ktm,jt(i))
@@ -183,7 +184,7 @@ subroutine zm_conv_convtran_run(ncol, pver, &
    end do
 
 ! Loop ever each constituent
-   !$acc kernels
+   !$acc kernels async
    dqdt(:,:,:) = 0._kind_phys
    !$acc end kernels
    do m = 1, ncnst
@@ -197,7 +198,7 @@ subroutine zm_conv_convtran_run(ncol, pver, &
 
          call const_metadata(m)%is_dry(is_dry, errflg, errmsg)
 
-         !$acc parallel loop gang vector private(k, km1, kp1, kk, kkp1, mupdudp, minc, maxc, &
+         !$acc parallel loop async gang vector private(k, km1, kp1, kk, kkp1, mupdudp, minc, maxc, &
          !$acc                                   cdifr, cabv, cbel, fluxin, fluxout, netflux)
          do i = il1g, il2g
 
@@ -345,6 +346,8 @@ subroutine zm_conv_convtran_run(ncol, pver, &
 
    end do
 
+   ! OpenACC: kernels on the async queue; one wait before the data region ends
+   !$acc wait
    !$acc end data
 end subroutine zm_conv_convtran_run
 

@@ -118,20 +118,20 @@ subroutine zm_conv_evap_run(ncol, pver, pverp, &
     !$acc      create(es, qs, evpvint, evpprec, evpsnow, snowmlt, flxsntm)
 
 ! convert input precip to kg/m2/s
-    !$acc parallel loop gang vector
+    !$acc parallel loop async gang vector
     do i = 1, ncol
        prec_gen(i) = prec_gen(i)* density_fresh_water
     end do
 
 ! determine saturation vapor pressure
-    !$acc parallel loop gang vector collapse(2)
+    !$acc parallel loop async gang vector collapse(2)
     do k = 1,pver
        do i = 1, ncol
           call qsat(t(i,k), pmid(i,k), es(i,k), qs(i,k))
        end do
     end do
 
-    !$acc parallel loop gang vector private(k, work1, work2, kemask, evplimit, dum)
+    !$acc parallel loop async gang vector private(k, work1, work2, kemask, evplimit, dum)
     do i = 1, ncol
 
 ! zero the flux integrals on the top boundary
@@ -258,6 +258,8 @@ subroutine zm_conv_evap_run(ncol, pver, pverp, &
        snow(i) = flxsnow(i,pverp) / density_fresh_water
     end do
 
+    ! OpenACC: kernels on the async queue; one wait before the data region ends
+    !$acc wait
     !$acc end data
 
   end subroutine zm_conv_evap_run

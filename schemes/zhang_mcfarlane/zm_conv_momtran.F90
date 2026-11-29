@@ -166,7 +166,7 @@ subroutine zm_conv_momtran_run(ncol, pver, pverp, &
 ! Initialize in-cloud winds to environmental wind
 ! Initialize momentum flux and  final winds
 ! Initialize dry static energy
-   !$acc parallel loop collapse(2)
+   !$acc parallel loop async collapse(2)
    do k = 1, pver
       do i = 1, ncol
          winds(i,k,1) = windu(i,k)
@@ -184,7 +184,7 @@ subroutine zm_conv_momtran_run(ncol, pver, pverp, &
          gseten(i,k) = 0.0_kind_phys
       end do
    end do
-   !$acc parallel loop collapse(2)
+   !$acc parallel loop async collapse(2)
    do m = 1, num_winds
       do i = 1, ncol
          mflux(i,pverp,m) = 0.0_kind_phys
@@ -197,6 +197,7 @@ subroutine zm_conv_momtran_run(ncol, pver, pverp, &
 ! Find the highest level top and bottom levels of convection
    ktm = pver
    kbm = pver
+   !$acc wait
    !$acc parallel loop reduction(min:ktm, kbm)
    do i = il1g, il2g
       ktm = min(ktm,jt(i))
@@ -209,14 +210,14 @@ subroutine zm_conv_momtran_run(ncol, pver, pverp, &
 
 ! Initialize the tendency to zero everywhere (the transport below scatters
 ! the gathered columns' tendency into it)
-         !$acc parallel loop collapse(2)
+         !$acc parallel loop async collapse(2)
          do k = 1, pver
             do i = 1, ncol
                wind_tends(i,k,m) = 0._kind_phys
             end do
          end do
 
-         !$acc parallel loop gang vector private(k, km1, kp1, kk, kkm1, kkp1, ii, mupdudp)
+         !$acc parallel loop async gang vector private(k, km1, kp1, kk, kkm1, kkp1, ii, mupdudp)
          do i = il1g, il2g
 
 ! Gather up the winds and set tend to zero
@@ -383,7 +384,7 @@ subroutine zm_conv_momtran_run(ncol, pver, pverp, &
     ! Formulation follows from Boville and Bretherton (2003)
     ! formulation by PJR
 
-    !$acc parallel loop collapse(2) &
+    !$acc parallel loop async collapse(2) &
     !$acc private(km1, kp1, utop, vtop, ubot, vbot, fket, fkeb, ketend_cons, ketend, gset2)
     do k = ktm,pver
        do i = il1g,il2g
@@ -413,7 +414,7 @@ subroutine zm_conv_momtran_run(ncol, pver, pverp, &
     end do
 
     ! Scatter dry static energy to full array
-    !$acc parallel loop collapse(2) private(ii)
+    !$acc parallel loop async collapse(2) private(ii)
     do k = 1,pver
        do i = il1g,il2g
           ii = ideep(i)
@@ -422,7 +423,7 @@ subroutine zm_conv_momtran_run(ncol, pver, pverp, &
     end do
 
 ! Split out the wind tendencies
-   !$acc parallel loop collapse(2)
+   !$acc parallel loop async collapse(2)
    do k = 1, pver
       do i = 1, ncol
          windu_tend(i,k) = wind_tends(i,k,1)
@@ -439,6 +440,8 @@ subroutine zm_conv_momtran_run(ncol, pver, pverp, &
       end do
    end do
 
+   ! OpenACC: kernels on the async queue; one wait before the data region ends
+   !$acc wait
    !$acc end data
    return
 end subroutine zm_conv_momtran_run

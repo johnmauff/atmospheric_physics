@@ -67,6 +67,7 @@ contains
     !$acc data copyin(t, q_wv, cldice, cldliq) copy(qcwat, tcwat, lcwat)
 
     ! The tests read element (1,1), on the device (all three before any update).
+    !$acc wait
     !$acc serial copyout(init_l, init_q, init_t)
     init_l = qcwat(1,1) < 0._kind_phys .or. tcwat(1,1) < 0._kind_phys
     init_q = qcwat(1,1) < 0._kind_phys
@@ -74,7 +75,7 @@ contains
     !$acc end serial
 
     if (init_l) then
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = 1, pver
         do i = 1, ncol
           lcwat(i,k) = cldice(i,k) + cldliq(i,k)
@@ -84,7 +85,7 @@ contains
 
     ! The registry will set default negative values if not read from snapshot.
     if (init_q) then
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = 1, pver
         do i = 1, ncol
           qcwat(i,k) = q_wv(i,k)
@@ -93,7 +94,7 @@ contains
     endif
 
     if (init_t) then
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = 1, pver
         do i = 1, ncol
           tcwat(i,k) = t(i,k)
@@ -101,6 +102,8 @@ contains
       end do
     endif
 
+    ! OpenACC: kernels on the async queue; one wait before the data region ends
+    !$acc wait
     !$acc end data
 
   end subroutine rk_stratiform_check_qtlcwat_run
@@ -298,11 +301,11 @@ contains
 
     ! Compute rhdfda (derivative of RH w.r.t. cloud fraction)
     ! for use in the prognostic_cloud_water scheme.
-    !$acc parallel loop gang vector
+    !$acc parallel loop async gang vector
     do i = 1, ncol
       rhu00(i,1) = 2.0_kind_phys   ! arbitrary number larger than 1 (100%)
     end do
-    !$acc parallel loop gang vector collapse(2)
+    !$acc parallel loop async gang vector collapse(2)
     do k = 1, pver
       do i = 1, ncol
          if( relhum(i,k) < rhu00(i,k) ) then
@@ -320,6 +323,8 @@ contains
          endif
       enddo
     enddo
+    ! OpenACC: kernels on the async queue; one wait before the data region ends
+    !$acc wait
     !$acc end data
 
   end subroutine rk_stratiform_cloud_fraction_perturbation_run
@@ -496,7 +501,7 @@ contains
     !$acc             liq2pr, prec_pcw, snow_pcw) &
     !$acc      copy(prec_str, snow_str) &
     !$acc      copyout(cmeheat, cmeice, cmeliq, tend_s, tend_q, tend_cldice, tend_cldliq)
-    !$acc parallel loop collapse(2)
+    !$acc parallel loop async collapse(2)
     do k = 1, pver
       do i = 1, ncol
         ! Heating from cond-evap within the cloud [J kg-1 s-1]
@@ -517,11 +522,13 @@ contains
       end do
    end do
 
-   !$acc parallel loop
+   !$acc parallel loop async
    do i = 1, ncol
      prec_str(i) = prec_str(i) + prec_pcw(i)
      snow_str(i) = snow_str(i) + snow_pcw(i)
    end do
+   ! OpenACC: kernels on the async queue; one wait before the data region ends
+   !$acc wait
    !$acc end data
 
   end subroutine rk_stratiform_prognostic_cloud_water_tendencies_run
