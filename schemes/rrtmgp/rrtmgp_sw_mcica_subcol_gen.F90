@@ -109,7 +109,7 @@ subroutine rrtmgp_sw_mcica_subcol_gen_run(dosw, kdist_sw, nswbands, nswgpts, nda
       ! radiation calculation are used by MCICA to produce subcolumns, and compute
       ! the optical properties needed for the 2-stream calculations.  These
       ! calculations are the same as the RRTMG version.
-      !$acc parallel loop gang vector collapse(2) default(present) &
+      !$acc parallel loop async gang vector collapse(2) default(present) &
       !$acc   private(icol, tau_k, tau_w_k, tau_w_g_k, tauc_k, asmc_k)
       do k = 1, nver
          do i = 1, nday
@@ -152,7 +152,7 @@ subroutine rrtmgp_sw_mcica_subcol_gen_run(dosw, kdist_sw, nswbands, nswgpts, nda
       ! Random numbers: one KISS stream per daylight column, seeded from the
       ! state of the column (pmid_day of the bottom four layers), advanced by
       ! changeseed values, then one number per subcolumn and level (level fastest).
-      !$acc parallel loop gang vector default(present) &
+      !$acc parallel loop async gang vector default(present) &
       !$acc   private(kiss_seed1, kiss_seed2, kiss_seed3, kiss_seed4, s1, s2, s3, s4, rand_num)
       do i = 1, nday
          kiss_seed1 = (pmid_day(i,nlay)   - int(pmid_day(i,nlay)))    * 1000000000
@@ -182,7 +182,7 @@ subroutine rrtmgp_sw_mcica_subcol_gen_run(dosw, kdist_sw, nswbands, nswgpts, nda
       !    - if the layer above is cloudy, use the same random number as in the layer above
       !    - if the layer above is clear, use a new random number
       ! (each subcolumn of each column is independent; the levels are sequential)
-      !$acc parallel loop gang vector collapse(2) default(present)
+      !$acc parallel loop async gang vector collapse(2) default(present)
       do i = 1, nday
          do isubcol = 1, nswgpts
             !$acc loop seq
@@ -198,7 +198,7 @@ subroutine rrtmgp_sw_mcica_subcol_gen_run(dosw, kdist_sw, nswbands, nswgpts, nda
 
       ! If there is an extra layer in the radiation then this initialization
       ! will provide the optical properties there.
-      !$acc parallel loop gang vector collapse(3) default(present)
+      !$acc parallel loop async gang vector collapse(3) default(present)
       do igpt = 1, size(cloud_sw%optical_props%tau, 3)
          do k = 1, size(cloud_sw%optical_props%tau, 2)
             do i = 1, size(cloud_sw%optical_props%tau, 1)
@@ -213,7 +213,7 @@ subroutine rrtmgp_sw_mcica_subcol_gen_run(dosw, kdist_sw, nswbands, nswgpts, nda
       ! where there is a cloud (the subcolumn is cloudy), set the subcolumn
       ! cloud properties on the g-points; incoming tauc should be in-cloud
       ! quantites and not grid-averaged quantities
-      !$acc parallel loop gang vector collapse(3) default(present) private(n)
+      !$acc parallel loop async gang vector collapse(3) default(present) private(n)
       do igpt = 1, nswgpts
          do k = 1, nver
             do i = 1, nday
@@ -234,6 +234,8 @@ subroutine rrtmgp_sw_mcica_subcol_gen_run(dosw, kdist_sw, nswbands, nswgpts, nda
 
       ! validate checks that: tau > 0, ssa is in range [0,1], and g is in range [-1,1];
       ! delta scaling adjusts for forward scattering (both on the device data)
+      ! OpenACC: kernels above are async; drain before RTE-RRTMGP calls and end data
+      !$acc wait
       errmsg = cloud_sw%optical_props%validate()
       if (len_trim(errmsg) == 0) then
          errmsg = cloud_sw%optical_props%delta_scale()

@@ -64,7 +64,7 @@ contains
     do gas_idx = 1, nradgas
 
        ! grab mass mixing ratio of gas (all columns for longwave)
-       !$acc parallel loop collapse(2) default(present)
+       !$acc parallel loop async collapse(2) default(present)
        do k = ktoprad, nlay
           do i = 1, ncol
              mmr(i,k) = rad_const_array(i,k-ktoprad+ktopcam,gas_idx)
@@ -73,7 +73,7 @@ contains
 
        ! If an extra layer is being used, copy mmr from the top layer of CAM to the extra layer.
        if (nlay == pverp) then
-          !$acc parallel loop default(present)
+          !$acc parallel loop async default(present)
           do i = 1, ncol
              mmr(i,1) = mmr(i,2)
           end do
@@ -87,7 +87,7 @@ contains
 
        ! special case: H2O is specific humidity, not mixing ratio. Use r = q/(1-q):
        is_h2o = gaslist(gas_idx) == 'H2O'
-       !$acc parallel loop collapse(2) default(present)
+       !$acc parallel loop async collapse(2) default(present)
        do k = 1, nlay
           do i = 1, ncol
              if (is_h2o) then
@@ -106,7 +106,7 @@ contains
 
        if ((gaslist(gas_idx) == 'O3') .and. (nlay == pverp)) then
           P_top = 50.0_kind_phys
-          !$acc parallel loop default(present) &
+          !$acc parallel loop async default(present) &
           !$acc private(P_int, P_mid, alpha, beta, a, b, chi_mid, chi_0, chi_eff)
           do i = 1, ncol
              P_int = pint(i,1) ! pressure (Pa) at upper interface of CAM
@@ -126,6 +126,8 @@ contains
           end do
        end if
 
+       ! OpenACC: kernels above are async; drain before RTE-RRTMGP calls and end data
+       !$acc wait
        errmsg = gas_concs%set_vmr(gaslist(gas_idx), gas_vmr)
        if (len_trim(errmsg) > 0) then
           errflg = 1
@@ -134,6 +136,7 @@ contains
 
     end do
 
+    !$acc wait
     !$acc end data
 
   end subroutine rrtmgp_lw_gas_optics_pre_run

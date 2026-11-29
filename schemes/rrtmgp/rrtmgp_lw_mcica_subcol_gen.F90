@@ -114,7 +114,7 @@ subroutine rrtmgp_lw_mcica_subcol_gen_run( &
    ! Subset "chunk" data so just the number of CAM layers in the
    ! radiation calculation are used by MCICA to produce subcolumns;
    ! clip cloud fraction and enforce tauc >= 0.
-   !$acc parallel loop gang vector collapse(2) default(present) private(tau_k)
+   !$acc parallel loop async gang vector collapse(2) default(present) private(tau_k)
    do kdx = 1, nlay
       do idx = 1, ncol
          cldf(idx,kdx) = cldfprime(idx,ktopcam+kdx-1)
@@ -136,7 +136,7 @@ subroutine rrtmgp_lw_mcica_subcol_gen_run( &
    ! Random numbers: one KISS stream per column, seeded from the state of
    ! the column (pmid of the bottom four layers), advanced by changeseed
    ! values, then one number per subcolumn and level (level fastest).
-   !$acc parallel loop gang vector default(present) &
+   !$acc parallel loop async gang vector default(present) &
    !$acc   private(kiss_seed1, kiss_seed2, kiss_seed3, kiss_seed4, s1, s2, s3, s4, rand_num)
    do idx = 1, ncol
       kiss_seed1 = (pmid(idx,pver)   - int(pmid(idx,pver)))    * 1000000000
@@ -167,7 +167,7 @@ subroutine rrtmgp_lw_mcica_subcol_gen_run( &
    !    - if the layer above is clear, use a new random number
 
    ! (each subcolumn of each column is independent; the levels are sequential)
-   !$acc parallel loop gang vector collapse(2) default(present)
+   !$acc parallel loop async gang vector collapse(2) default(present)
    do idx = 1, ncol
       do isubcol = 1, ngpt
          !$acc loop seq
@@ -183,7 +183,7 @@ subroutine rrtmgp_lw_mcica_subcol_gen_run( &
 
    ! If there is an extra layer in the radiation then this initialization
    ! will provide zero optical depths there
-   !$acc parallel loop gang vector collapse(3) default(present)
+   !$acc parallel loop async gang vector collapse(3) default(present)
    do isubcol = 1, size(cloud_lw%optical_props%tau, 3)
       do kdx = 1, size(cloud_lw%optical_props%tau, 2)
          do idx = 1, size(cloud_lw%optical_props%tau, 1)
@@ -196,7 +196,7 @@ subroutine rrtmgp_lw_mcica_subcol_gen_run( &
    ! where there is a cloud (the subcolumn is cloudy), set the subcolumn
    ! cloud properties on the g-points; incoming tauc should be in-cloud
    ! quantites and not grid-averaged quantities
-   !$acc parallel loop gang vector collapse(3) default(present)
+   !$acc parallel loop async gang vector collapse(3) default(present)
    do isubcol = 1, ngpt
       do kdx = 1, nlay
          do idx = 1, ncol
@@ -212,6 +212,8 @@ subroutine rrtmgp_lw_mcica_subcol_gen_run( &
    end do
 
    ! validate checks that: tau > 0 (on the device data)
+   ! OpenACC: kernels above are async; drain before RTE-RRTMGP calls and end data
+   !$acc wait
    errmsg = cloud_lw%optical_props%validate()
 
    !$acc end data

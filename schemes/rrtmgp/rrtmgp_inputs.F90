@@ -118,6 +118,7 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
         ! in any order)
         pint_min1 = huge(1._kind_phys)
         pint_min2 = huge(1._kind_phys)
+        !$acc wait
         !$acc parallel loop default(present) reduction(min:pint_min1, pint_min2)
         do idx = 1, size(pint, 1)
            pint_min1 = min(pint_min1, pint(idx,1))
@@ -129,7 +130,7 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
 
      ! RRTMGP set state
      ! Surface temp set based on longwave up flux.
-     !$acc parallel loop default(present)
+     !$acc parallel loop async default(present)
      do idx = 1, size(t_sfc)
         t_sfc(idx) = sqrt(sqrt(lwup(idx)/stebol))
      end do
@@ -139,7 +140,7 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
      ! The LW upward flux is calculated with that land emissivity, and the "radiative temperature"
      ! t_sfc is derived from that flux. We assume, therefore, that the emissivity is unity
      ! to be consistent with t_sfc.
-     !$acc parallel loop collapse(2) default(present)
+     !$acc parallel loop async collapse(2) default(present)
      do idx = 1, size(emis_sfc, 2)
         do iband = 1, size(emis_sfc, 1)
            emis_sfc(iband,idx) = 1._kind_phys
@@ -166,14 +167,14 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
      ! Note in Case 2, tops of {t,pint,pmid}_rad start at a 'valid' level,
      ! i.e. pref > p_top_for_rrtmgp
      !-------------------------------------------------------
-     !$acc parallel loop collapse(2) default(present)
+     !$acc parallel loop async collapse(2) default(present)
      do kdx = ktoprad, size(t_rad, 2)
         do idx = 1, size(t_rad, 1)
            t_rad(idx,kdx)    = t(idx,kdx-ktoprad+ktopcam)
            pmid_rad(idx,kdx) = pmid(idx,kdx-ktoprad+ktopcam)
         end do
      end do
-     !$acc parallel loop collapse(2) default(present)
+     !$acc parallel loop async collapse(2) default(present)
      do kdx = ktoprad, size(pint_rad, 2)
         do idx = 1, size(pint_rad, 1)
            pint_rad(idx,kdx) = pint(idx,kdx-ktoprad+ktopcam)
@@ -185,7 +186,7 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
      ! valid pressures as specified by p_top_for_equil_rad.
      ! Case 2 (nlay < pverp): model min(pref) < p_top_for_rrtmgp.
      all_layers = (nlay == pverp)
-     !$acc parallel loop default(present)
+     !$acc parallel loop async default(present)
      do idx = 1, size(t_rad, 1)
         if (all_layers) then
            t_rad(idx,1)      = t(idx,1)
@@ -217,7 +218,7 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
      ! Limit temperatures to be within the limits of RRTMGP validity.
      tref_min = kdist_sw%gas_props%get_temp_min()
      tref_max = kdist_sw%gas_props%get_temp_max()
-     !$acc parallel loop collapse(2) default(present)
+     !$acc parallel loop async collapse(2) default(present)
      do kdx = 1, size(t_rad, 2)
         do idx = 1, size(t_rad, 1)
            t_rad(idx,kdx) = merge(t_rad(idx,kdx), tref_min, t_rad(idx,kdx) > tref_min)
@@ -226,20 +227,20 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
      end do
 
      ! Construct arrays containing only daylight columns
-     !$acc parallel loop collapse(2) default(present)
+     !$acc parallel loop async collapse(2) default(present)
      do kdx = 1, size(t_day, 2)
         do idx = 1, nday
            t_day(idx,kdx)    = t_rad(idxday(idx),kdx)
            pmid_day(idx,kdx) = pmid_rad(idxday(idx),kdx)
         end do
      end do
-     !$acc parallel loop collapse(2) default(present)
+     !$acc parallel loop async collapse(2) default(present)
      do kdx = 1, size(pint_day, 2)
         do idx = 1, nday
            pint_day(idx,kdx) = pint_rad(idxday(idx),kdx)
         end do
      end do
-     !$acc parallel loop default(present)
+     !$acc parallel loop async default(present)
      do idx = 1, nday
         coszrs_day(idx) = coszrs(idxday(idx))
      end do
@@ -267,7 +268,7 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
            band_kind(iband) = 3
         end if
      end do
-     !$acc parallel loop collapse(2) default(present) copyin(band_kind)
+     !$acc parallel loop async collapse(2) default(present) copyin(band_kind)
      do idx = 1, nday
         do iband = 1, nswbands
            if (band_kind(iband) == 1) then
@@ -283,14 +284,14 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
         end do
      end do
      ! Strictly enforce albedo bounds
-     !$acc parallel loop collapse(2) default(present)
+     !$acc parallel loop async collapse(2) default(present)
      do idx = 1, size(alb_dir, 2)
         do iband = 1, size(alb_dir, 1)
            if (alb_dir(iband,idx) < 0) alb_dir(iband,idx) = 0.0_kind_phys
            if (alb_dir(iband,idx) > 1) alb_dir(iband,idx) = 1.0_kind_phys
         end do
      end do
-     !$acc parallel loop collapse(2) default(present)
+     !$acc parallel loop async collapse(2) default(present)
      do idx = 1, size(alb_dif, 2)
         do iband = 1, size(alb_dif, 1)
            if (alb_dif(iband,idx) < 0) alb_dif(iband,idx) = 0.0_kind_phys
@@ -305,14 +306,14 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
      ! 3. modify for graupel if graupel_in_rad is true.
      !    use max(cldfprime, cldfgrau)
      if (do_snow) then
-        !$acc parallel loop collapse(2) default(present)
+        !$acc parallel loop async collapse(2) default(present)
         do kdx = 1, pver
            do idx = 1, ncol
               cldfprime(idx,kdx) = max(cld(idx,kdx), cldfsnow(idx,kdx))
            end do
         end do
      else
-        !$acc parallel loop collapse(2) default(present)
+        !$acc parallel loop async collapse(2) default(present)
         do kdx = 1, size(cldfprime, 2)
            do idx = 1, size(cldfprime, 1)
               cldfprime(idx,kdx) = cld(idx,kdx)
@@ -321,7 +322,7 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
      end if
 
      if (do_graupel .and. graupel_in_rad) then
-        !$acc parallel loop collapse(2) default(present)
+        !$acc parallel loop async collapse(2) default(present)
         do kdx = 1, pver
            do idx = 1, ncol
               cldfprime(idx,kdx) = max(cldfprime(idx,kdx), cldfgrau(idx,kdx))
@@ -329,6 +330,8 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
         end do
      end if
 
+     ! OpenACC: kernels above on the async queue; wait before the RTE-RRTMGP object setup (synchronous queue)
+     !$acc wait
      ! If no daylight columns, can't create empty RRTMGP objects
      if (dosw .and. nday > 0) then
         ! Initialize object for gas concentrations.

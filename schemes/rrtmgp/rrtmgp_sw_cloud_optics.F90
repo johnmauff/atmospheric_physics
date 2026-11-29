@@ -186,7 +186,7 @@ subroutine rrtmgp_sw_cloud_optics_run(dosw, ncol, pver, ktopcam, ktoprad,  nswgp
    end if
 
    if (errflg == 0) then
-      !$acc parallel loop gang vector collapse(3) default(present)
+      !$acc parallel loop async gang vector collapse(3) default(present)
       do k = 1, pver
          do i = 1, ncol
             do ns = 1, nswbands
@@ -214,7 +214,7 @@ subroutine rrtmgp_sw_cloud_optics_run(dosw, ncol, pver, ktopcam, ktoprad,  nswgp
       ! Combine with snow and graupel, and re-order the cloud optical properties
       ! from the RRTMG spectral bands (assumed in the optics datasets) to RRTMGP's:
       ! band ns of the outputs is band rrtmg_to_rrtmgp_swbands(ns) of the above.
-      !$acc parallel loop gang vector collapse(3) default(present) private(pb, ctau, ctau_w, ctau_w_g)
+      !$acc parallel loop async gang vector collapse(3) default(present) private(pb, ctau, ctau_w, ctau_w_g)
       do k = 1, pver
          do i = 1, ncol
             do ns = 1, nswbands
@@ -266,7 +266,7 @@ subroutine rrtmgp_sw_cloud_optics_run(dosw, ncol, pver, ktopcam, ktoprad,  nswgp
       ! Set arrays for diagnostic output.
       ! cloud optical depth fields for the visible band (idx_sw_diag, RRTMGP order)
       pb = rrtmg_to_rrtmgp_swbands(idx_sw_diag)
-      !$acc parallel loop gang vector collapse(2) default(present)
+      !$acc parallel loop async gang vector collapse(2) default(present)
       do k = 1, pver
          do i = 1, ncol
             tot_icld_vistau(i,k) = c_cld_tau(idx_sw_diag,i,k)
@@ -280,7 +280,7 @@ subroutine rrtmgp_sw_cloud_optics_run(dosw, ncol, pver, ktopcam, ktoprad,  nswgp
       end do
 
       ! overwrite night columns with fillvalue
-      !$acc parallel loop gang vector collapse(2) default(present)
+      !$acc parallel loop async gang vector collapse(2) default(present)
       do k = 1, pver
          do i = 1, nnite
             tot_cld_vistau(idxnite(i),k)   = fillvalue
@@ -293,6 +293,8 @@ subroutine rrtmgp_sw_cloud_optics_run(dosw, ncol, pver, ktopcam, ktoprad,  nswgp
       end do
    end if
 
+   ! OpenACC: the kernels after the optics calls run on the async queue
+   !$acc wait
    !$acc end data
 
 end subroutine rrtmgp_sw_cloud_optics_run
@@ -336,6 +338,7 @@ subroutine get_grau_optics_sw(ncol, pver, nswbands, tiny_in, g_d_eff, ext_sw_ice
 
    ! Count the cells to warn about; write the warnings only if there are any.
    nwarn = 0
+   !$acc wait
    !$acc parallel loop gang vector collapse(2) default(present) reduction(+:nwarn)
    do k = 1, pver
       do i = 1, ncol
@@ -403,6 +406,7 @@ subroutine get_liquid_optics_sw(ncol, pver, nswbands, tiny_in, ext_sw_liq, asm_s
    nmu_l = nmu
    nlambda_l = nlambda
    ierr_max = 0
+   !$acc wait
    !$acc parallel loop gang vector collapse(2) default(present) reduction(max:ierr_max) &
    !$acc   private(mu_m, mu_p, lam_m, lam_p, ierr, mu_ws, mu_wn, lam_ws, lam_wn, ext, ssa, asm)
    do k = 1,pver
@@ -487,6 +491,7 @@ subroutine interpolate_ice_optics_sw(ncol, pver, nswbands, tiny_in, ext_sw_ice, 
   n_g_d = size(g_d_eff)
 
   ierr_max = 0
+  !$acc wait
   !$acc parallel loop gang vector collapse(2) default(present) reduction(max:ierr_max) &
   !$acc   private(jjm, jjp, ierr, wgts, wgtn, ext, ssa, asm)
   do k = 1,pver
@@ -658,7 +663,8 @@ subroutine slingo_liq_optics_sw(ncol, pver, nswbands, cldn, rel, iclwpth, liq_ta
       fbarl_b(ns) = fbarl(indxsl(ns))
    end do
 
-   !$acc parallel loop gang vector collapse(3) default(present)                     &
+   ! synchronous: the copyin source is a local table that goes out of scope on return
+   !$acc parallel loop gang vector collapse(3) default(present)                           &
    !$acc   copyin(abarl_b, bbarl_b, cbarl_b, dbarl_b, ebarl_b, fbarl_b)            &
    !$acc   private(abarli, bbarli, cbarli, dbarli, ebarli, fbarli, tmp1l, tmp2l, tmp3l, g)
    do k=1,pver
@@ -775,7 +781,8 @@ subroutine ec_ice_optics_sw(ncol, pver, nswbands, cldn, rei, iciwpth, ice_tau, i
       fbari_b(ns) = fbari(indxsl(ns))
    end do
 
-   !$acc parallel loop gang vector collapse(3) default(present)                     &
+   ! synchronous: the copyin source is a local table that goes out of scope on return
+   !$acc parallel loop gang vector collapse(3) default(present)                           &
    !$acc   copyin(abari_b, bbari_b, cbari_b, dbari_b, ebari_b, fbari_b)            &
    !$acc   private(abarii, bbarii, cbarii, dbarii, ebarii, fbarii, tmp1i, tmp2i, tmp3i, g)
    do k=1,pver
