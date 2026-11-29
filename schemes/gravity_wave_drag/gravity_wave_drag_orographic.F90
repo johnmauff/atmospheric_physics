@@ -194,7 +194,9 @@ contains
     ! OpenACC: one data region; per-column kernels (one thread per column,
     ! levels in order), plus one per-level reduction for the source search.
     ! The arithmetic per column is that of the former array code; level
-    ! values are kept in scalars and stored once.
+    ! values are kept in scalars and stored once. Kernels go on the async
+    ! queue; the host waits before the kbot_src reduction (a loop bound it
+    ! reads) and before the data region ends.
     !$acc data copyin(pint, cpairv, vramp, piln, rhoi, nm, ni, landfrac, lat, &
     !$acc             u, v, t, q, dse, sgh, zm, kvt_gw) &
     !$acc      copy(tend_q, tend_u, tend_v, tend_s, egwdffi_tot) &
@@ -205,7 +207,7 @@ contains
 
     ! Scale sgh by land fraction? Surface streamline displacement height,
     ! and the pressure coordinates.
-    !$acc parallel loop gang vector private(sgh_local)
+    !$acc parallel loop async gang vector private(sgh_local)
     do i = 1, ncol
       if (gw_lndscl_sgh) then
         if (landfrac(i) >= epsilon(1._kind_phys)) then
@@ -235,7 +237,7 @@ contains
     ! no column extends its source region (as the former loop over all
     ! columns did): anyc(k) records, per level, whether any column does.
     !--------------------------------------------------------------------------
-    !$acc parallel loop gang private(found)
+    !$acc parallel loop async gang private(found)
     do k = 1, pver - 1
       found = .false.
       !$acc loop vector reduction(.or.:found)
@@ -246,6 +248,7 @@ contains
     end do
 
     kbot_src = -huge(1)
+    !$acc wait
     !$acc parallel loop gang vector reduction(max:kbot_src) &
     !$acc   private(k, l, srcl, rsrc, usrc, vsrc, nsrc, dpsrc, mag, xvi, yvi, &
     !$acc           ubm_k, ubm_km1, sghmax, tauoro, tauzero)
@@ -355,7 +358,7 @@ contains
     ! Lowest tendency level over all columns (tend_level = pver everywhere).
     kbot_tend = pver
 
-    !$acc parallel loop gang vector private(k, m, tg)
+    !$acc parallel loop async gang vector private(k, m, tg)
     do i = 1, ncol
       ! Solve for the drag profile with orographic sources.
       call gw_drag_prof_column(i, ngwv, kwv, effkwv, kbot_src, kbot_tend, &
@@ -413,6 +416,7 @@ contains
       end do
     end do
 
+    !$acc wait
     !$acc end data
 
   end subroutine gravity_wave_drag_orographic_run

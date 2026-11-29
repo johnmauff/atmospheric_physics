@@ -190,7 +190,7 @@ contains
     !$acc              hstobie_trop, hstobie_linoz, hstobie_tropop)
 
     ! Obtain the primary output, which is TWMO + climate
-    call tropopause_findWithBackup( &
+    call find_with_backup( &
          ncol           = ncol, &
          pver           = pver, &
          fillvalue      = fillvalue, &
@@ -211,12 +211,13 @@ contains
          primary        = default_primary, &
          backup         = default_backup, &
          errmsg         = errmsg, &
-         errflg         = errflg &
+         errflg         = errflg, &
+         queued         = .true. &
     )
 
     ! Any other intended outputs
     ! Primary (TWMO) only
-    call tropopause_findWithBackup( &
+    call find_with_backup( &
          ncol           = ncol, &
          pver           = pver, &
          fillvalue      = fillvalue, &
@@ -237,11 +238,12 @@ contains
          primary        = default_primary, &
          backup         = TROP_ALG_NONE, &
          errmsg         = errmsg, &
-         errflg         = errflg &
+         errflg         = errflg, &
+         queued         = .true. &
     )
 
     ! Climatology only
-    call tropopause_findWithBackup( &
+    call find_with_backup( &
          ncol           = ncol, &
          pver           = pver, &
          fillvalue      = fillvalue, &
@@ -262,11 +264,12 @@ contains
          primary        = TROP_ALG_CLIMATE, &
          backup         = TROP_ALG_NONE, &
          errmsg         = errmsg, &
-         errflg         = errflg &
+         errflg         = errflg, &
+         queued         = .true. &
     )
 
     ! Cold point (CPP) only
-    call tropopause_findWithBackup( &
+    call find_with_backup( &
          ncol           = ncol, &
          pver           = pver, &
          fillvalue      = fillvalue, &
@@ -287,11 +290,12 @@ contains
          primary        = TROP_ALG_CPP, &
          backup         = TROP_ALG_NONE, &
          errmsg         = errmsg, &
-         errflg         = errflg &
+         errflg         = errflg, &
+         queued         = .true. &
     )
 
     ! Hybridstobie with climatology-backed
-    call tropopause_findWithBackup( &
+    call find_with_backup( &
          ncol           = ncol, &
          pver           = pver, &
          fillvalue      = fillvalue, &
@@ -315,11 +319,12 @@ contains
          hstobie_linoz  = hstobie_linoz, &   ! Only used if TROP_ALG_HYBSTOB
          hstobie_tropop = hstobie_tropop, &  ! Only used if TROP_ALG_HYBSTOB
          errmsg         = errmsg, &
-         errflg         = errflg &
+         errflg         = errflg, &
+         queued         = .true. &
     )
 
     ! Chemical tropopause (used for chemistry)
-    call tropopause_findWithBackup( &
+    call find_with_backup( &
          ncol           = ncol, &
          pver           = pver, &
          fillvalue      = fillvalue, &
@@ -340,9 +345,12 @@ contains
          primary        = TROP_ALG_CHEMTROP, &
          backup         = TROP_ALG_CLIMATE, &
          errmsg         = errmsg, &
-         errflg         = errflg &
+         errflg         = errflg, &
+         queued         = .true. &
     )
 
+    ! the six tropopause kernels were left on the async queue (queued)
+    !$acc wait
     !$acc end data
 
   end subroutine tropopause_find_run
@@ -394,6 +402,66 @@ contains
     character(len=512), intent(out) :: errmsg
     integer,            intent(out) :: errflg
 
+    ! Synchronous: the results are complete on return (device or host data)
+    call find_with_backup(ncol, pver, fillvalue, lat, pint, pmid, t, zi, zm, phis, &
+                          calday, tropp_p_loc, tropp_days, &
+                          tropLev, tropP, tropT, tropZ, &
+                          hstobie_trop, hstobie_linoz, hstobie_tropop, &
+                          primary, backup, &
+                          errmsg, errflg, queued=.false.)
+
+  end subroutine tropopause_findWithBackup
+
+  ! tropopause_findWithBackup; with queued = .true. the fused path's kernel
+  ! stays on the OpenACC async queue (tropopause_find_run waits once for all
+  ! six of its calls).
+  subroutine find_with_backup(ncol, pver, fillvalue, lat, pint, pmid, t, zi, zm, phis, &
+                              calday, tropp_p_loc, tropp_days, &
+                              tropLev, tropP, tropT, tropZ, &
+                              hstobie_trop, hstobie_linoz, hstobie_tropop, &
+                              primary, backup, &
+                              errmsg, errflg, queued)
+
+    integer,         intent(in)         :: ncol          ! Number of atmospheric columns
+    integer,         intent(in)         :: pver          ! Number of vertical levels
+    real(kind_phys), intent(in)         :: fillvalue     ! Fill value for diagnostic outputs
+    real(kind_phys), intent(in)         :: lat(:)        ! Latitudes (radians)
+    real(kind_phys), intent(in)         :: pint(:,:)     ! Interface pressures (Pa)
+    real(kind_phys), intent(in)         :: pmid(:,:)     ! Midpoint pressures (Pa)
+    real(kind_phys), intent(in)         :: t(:,:)        ! Temperature (K)
+    real(kind_phys), intent(in)         :: zi(:,:)       ! Geopotential height above surface at interfaces (m)
+    real(kind_phys), intent(in)         :: zm(:,:)       ! Geopotential height above surface at midpoints (m)
+    real(kind_phys), intent(in)         :: phis(:)       ! Surface geopotential (m2 s-2)
+
+    real(kind_phys), intent(in)         :: calday        ! Day of year including fraction of day
+
+    ! Climatological tropopause pressures (Pa), (ncol,ntimes=12).
+    real(kind_phys), intent(in)         :: tropp_p_loc(:,:)
+    real(kind_phys), intent(in)         :: tropp_days(:) ! Day-of-year for climo data, 12
+
+    integer,                   intent(out)     :: tropLev(:)          ! tropopause level index
+    real(kind_phys), optional, intent(out)     :: tropP(:)            ! tropopause pressure (Pa)
+    real(kind_phys), optional, intent(out)     :: tropT(:)            ! tropopause temperature (K)
+    real(kind_phys), optional, intent(out)     :: tropZ(:)            ! tropopause height (m)
+
+    ! Optional output arguments for hybridstobie with chemistry
+    real(kind_phys), optional, intent(inout)   :: hstobie_trop(:,:)   ! Lowest level with strat. chem
+    real(kind_phys), optional, intent(inout)   :: hstobie_linoz(:,:)  ! Lowest possible Linoz level
+    real(kind_phys), optional, intent(inout)   :: hstobie_tropop(:,:) ! Troposphere boundary calculated in chem.
+
+    ! primary and backup are no longer optional arguments for CCPP-compliance.
+    ! specify defaults when calling (TWMO, CLIMO)
+    integer, intent(in)       :: primary                   ! primary detection algorithm
+    integer, intent(in)       :: backup                    ! backup detection algorithm
+
+    character(len=512), intent(out) :: errmsg
+    integer,            intent(out) :: errflg
+
+    ! OpenACC: .true. leaves the fused path's kernel on the async queue for
+    ! the caller to wait for (tropopause_find_run, whose data is on the
+    ! device); .false. waits before returning (tropopause_findWithBackup).
+    logical,            intent(in)  :: queued
+
     ! Local variables
     integer :: i
     logical :: do_p, do_t, do_z
@@ -421,7 +489,7 @@ contains
                    present(hstobie_tropop)
       call climate_weights(calday, tropp_days, last, next, dels)
 
-      !$acc parallel loop gang vector &
+      !$acc parallel loop async gang vector &
       !$acc   copyin(lat, pint, pmid, t, zi, zm, phis, tropp_p_loc) &
       !$acc   copy(tropLev, tropP, tropT, tropZ, hstobie_trop, hstobie_linoz, hstobie_tropop)
       do i = 1, size(tropLev)
@@ -448,6 +516,9 @@ contains
           end if
         end if
       end do
+      if (.not. queued) then
+        !$acc wait
+      end if
       return
     end if
 
@@ -460,6 +531,8 @@ contains
     do_p = present(tropP)
     do_t = present(tropT)
     do_z = present(tropZ)
+    ! (synchronous from here: drain what earlier queued calls left running)
+    !$acc wait
     !$acc parallel loop gang vector copy(tropLev)
     do i = 1, size(tropLev)
       tropLev(i) = NOTFOUND
@@ -503,7 +576,7 @@ contains
       end if
     end if
 
-  end subroutine tropopause_findWithBackup
+  end subroutine find_with_backup
 
   ! True if any column has no tropopause yet: any(tropLev(:) == NOTFOUND),
   ! as an OpenACC reduction so that in GPU builds only the result, not
