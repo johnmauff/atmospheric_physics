@@ -44,17 +44,19 @@ contains
 
     ! Water leaving the column as large-scale precipitation,
     ! less the reserved convective liquid that entered it through detrainment
-    !$acc parallel loop copyin(prec_str, rliq) copy(flx_cnd)
+    !$acc parallel loop async copyin(prec_str, rliq) copy(flx_cnd)
     do i = 1, ncol
       flx_cnd(i) = prec_str(i) - rliq(i)
     end do
 
     ! Frozen precipitation represents net ice fluxes through column boundaries
-    !$acc parallel loop copyin(snow_str) copy(flx_ice)
+    !$acc parallel loop async copyin(snow_str) copy(flx_ice)
     do i = 1, ncol
       flx_ice(i) = snow_str(i)
     end do
 
+    ! OpenACC: kernels on the async queue (their own data clauses); wait before returning
+    !$acc wait
   end subroutine rk_stratiform_prepare_flux_for_check_energy_run
 
 end module rk_stratiform_prepare_flux_for_check_energy

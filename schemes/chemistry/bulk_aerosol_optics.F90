@@ -146,7 +146,7 @@ contains
     !$acc              ssavis, aodvis)                                                &
     !$acc      create(mass, tau_vis, ssa_vis, odv)
 
-    !$acc parallel loop gang vector collapse(2) default(present)
+    !$acc parallel loop async gang vector collapse(2) default(present)
     do ilev = 1, pver
       do icol = 1, ncol
         mass(icol, ilev) = pdeldry(icol, ilev) * rga
@@ -155,7 +155,7 @@ contains
 
     ! SW: sum over the aerosols in list order, at each (column, level, band),
     ! from zero, as aerosol_optics accumulates its per-aerosol optics
-    !$acc parallel loop gang vector collapse(3) default(present) &
+    !$acc parallel loop async gang vector collapse(3) default(present) &
     !$acc   private(specmmr, radius, tau, ssa, asm)
     do iwav = 1, nswbands
       do ilev = 1, pver
@@ -186,7 +186,7 @@ contains
     end do
 
     ! LW: all levels
-    !$acc parallel loop gang vector collapse(3) default(present) &
+    !$acc parallel loop async gang vector collapse(3) default(present) &
     !$acc   private(specmmr, radius, tau_lw)
     do iwav = 1, nlwbands
       do ilev = 1, pver
@@ -212,7 +212,7 @@ contains
     ! (bulk_aerosol_state water_volume = 0): the wet volume is the dry
     ! volume and the water terms are zero (the water refractive index
     ! multiplies that zero volume). One thread per column.
-    !$acc parallel loop gang vector default(present)                              &
+    !$acc parallel loop async gang vector default(present)                              &
     !$acc   private(icls, specmmr, vol, wetvol, watervol, odsum,                  &
     !$acc           scat_dust, abs_dust, hyg_dust, scat_bc, abs_bc, hyg_bc,       &
     !$acc           scat_sulf, abs_sulf, hyg_sulf, scat_pom, abs_pom, hyg_pom,    &
@@ -347,14 +347,18 @@ contains
     ! does not own).
     if (num_bulk_aer > 0) then
       !$acc data copyout(odv_col_aod)
-      !$acc parallel loop gang vector collapse(2)
+      !$acc parallel loop async gang vector collapse(2)
       do ibin = 1, num_bulk_aer
         do icol = 1, ncol
           odv_col_aod(icol, ibin) = odv(icol, ibin)
         end do
       end do
+      ! OpenACC: kernels on the async queue; one wait before the data region ends
+      !$acc wait
       !$acc end data
     end if
+    ! OpenACC: kernels on the async queue; one wait before the data region ends
+    !$acc wait
     !$acc end data
 
   end subroutine bulk_aerosol_optics_run

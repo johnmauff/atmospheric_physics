@@ -35,7 +35,7 @@ contains
 
    ! Copies, with the outputs' extents (the arrays are conformable):
    ! layer fields, interface fields, then column fields.
-   !$acc parallel loop collapse(2) &
+   !$acc parallel loop async collapse(2) &
    !$acc copyin(tend_s_snwprd_gen, tend_s_snwevmlt_gen, ntprprd_gen, ntsnprd_gen) &
    !$acc copy(tend_s_snwprd_sh, tend_s_snwevmlt_sh, ntprprd_sh, ntsnprd_sh)
    do k = 1, size(tend_s_snwprd_sh, 2)
@@ -47,7 +47,7 @@ contains
       end do
    end do
 
-   !$acc parallel loop collapse(2) copyin(flxprec_gen, flxsnow_gen) copy(flxprec_sh, flxsnow_sh)
+   !$acc parallel loop async collapse(2) copyin(flxprec_gen, flxsnow_gen) copy(flxprec_sh, flxsnow_sh)
    do k = 1, size(flxprec_sh, 2)
       do i = 1, size(flxprec_sh, 1)
          flxprec_sh(i,k) = flxprec_gen(i,k)
@@ -56,13 +56,15 @@ contains
    end do
 
    ! flx_ice: boundary flux for check energy (= snow_sh)
-   !$acc parallel loop copyin(prec_gen, snow_gen) copy(prec_sh, snow_sh, flx_ice)
+   !$acc parallel loop async copyin(prec_gen, snow_gen) copy(prec_sh, snow_sh, flx_ice)
    do i = 1, size(prec_sh, 1)
       prec_sh(i) = prec_gen(i)
       snow_sh(i) = snow_gen(i)
       flx_ice(i) = snow_gen(i)
    end do
 
+     ! OpenACC: kernels on the async queue (their own data clauses); wait before returning
+     !$acc wait
    end subroutine set_general_conv_fluxes_to_shallow_run
 
 end module set_general_conv_fluxes_to_shallow

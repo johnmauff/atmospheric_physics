@@ -47,17 +47,19 @@ contains
 
     ! Combine precipitation and reserved liquid for total liquid+ice flux
     ! This represents net liquid and ice fluxes through column boundaries
-    !$acc parallel loop copyin(prec_dp, rliq) copy(flx_cnd)
+    !$acc parallel loop async copyin(prec_dp, rliq) copy(flx_cnd)
     do i = 1, ncol
       flx_cnd(i) = prec_dp(i) + rliq(i)
     end do
 
     ! Frozen precipitation represents net ice fluxes through column boundaries
-    !$acc parallel loop copyin(snow_dp) copy(flx_ice)
+    !$acc parallel loop async copyin(snow_dp) copy(flx_ice)
     do i = 1, ncol
       flx_ice(i) = snow_dp(i)
     end do
 
+    ! OpenACC: kernels on the async queue (their own data clauses); wait before returning
+    !$acc wait
   end subroutine zm_prepare_flux_for_check_energy_run
 
 end module zm_prepare_flux_for_check_energy

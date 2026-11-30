@@ -91,7 +91,7 @@ contains
       !$acc              cmfmc_sh, qc_sh, rliq_sh, rprdsh, cnt_sh, cnb_sh) &
       !$acc      copy(rliq_total, cmfmc_total, rprdtot, qc_total, cnt, cnb, p_cnt, p_cnb)
 
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = 1, pverp
         do i = 1, ncol
           cmfmc_total(i,k) = cmfmc_deep(i,k) + cmfmc_sh(i,k)
@@ -99,7 +99,7 @@ contains
       end do
 
       ! Sum detrainment of water at midpoints
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = 1, pver
         do i = 1, ncol
           qc_total(i,k) = qc_deep(i,k) + qc_sh(i,k)
@@ -107,14 +107,14 @@ contains
       end do
 
       ! Sum vertically-integrated reserved liquid
-      !$acc parallel loop
+      !$acc parallel loop async
       do i = 1, ncol
         rliq_total(i) = rliq_total(i) + rliq_sh(i)
       end do
 
       ! Sum RPRDTOT = RPRDSH + RPRDDP
       ! CMFDQR is the shallow convective rainout only. The total is stored in RPRDTOT.
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = 1, pver
         do i = 1, ncol
           rprdtot(i,k) = rprdsh(i,k) + rprddp(i,k)
@@ -123,7 +123,7 @@ contains
 
       ! Merge the shallow and deep convective "cloud top/base" and compute pressures
       ! Note: Indices decrease with height
-      !$acc parallel loop
+      !$acc parallel loop async
       do i = 1, ncol
         cnt(i) = cnt_deep(i)
         cnb(i) = cnb_deep(i)
@@ -149,6 +149,8 @@ contains
         p_cnb(i) = pmid(i, cnb(i))
       enddo
 
+      ! OpenACC: kernels on the async queue; one wait before the data region ends
+      !$acc wait
       !$acc end data
 
 

@@ -105,17 +105,17 @@ contains
     ! accummulated tendencies from all gravity wave schemes,
     ! and quantities for energy checker.
     !------------------------------------------------------------------------
-    !$acc parallel loop gang vector collapse(2)
+    !$acc parallel loop async gang vector collapse(2)
     do k = 1, size(egwdffi, 2)
       do i = 1, size(egwdffi, 1)
         egwdffi(i, k) = 0._kind_phys
       end do
     end do
-    !$acc parallel loop gang vector
+    !$acc parallel loop async gang vector
     do i = 1, size(flx_heat)
       flx_heat(i) = 0._kind_phys
     end do
-    !$acc parallel loop gang vector collapse(3)
+    !$acc parallel loop async gang vector collapse(3)
     do m = 1, size(tend_q, 3)
       do k = 1, size(tend_q, 2)
         do i = 1, size(tend_q, 1)
@@ -123,7 +123,7 @@ contains
         end do
       end do
     end do
-    !$acc parallel loop gang vector collapse(2)
+    !$acc parallel loop async gang vector collapse(2)
     do k = 1, size(tend_u, 2)
       do i = 1, size(tend_u, 1)
         tend_u(i, k) = 0._kind_phys
@@ -138,7 +138,7 @@ contains
     if (do_molec_diff) then
       ! Use linear extrapolation of cpairv to top interface;
       ! interpolate cpairv to other interfaces down to nbot_molec.
-      !$acc parallel loop gang vector collapse(2)
+      !$acc parallel loop async gang vector collapse(2)
       do k = 1, size(kvt_gw, 2)
         do i = 1, size(kvt_gw, 1)
           if (k == 1) then
@@ -154,7 +154,7 @@ contains
         end do
       end do
     else
-      !$acc parallel loop gang vector collapse(2)
+      !$acc parallel loop async gang vector collapse(2)
       do k = 1, size(kvt_gw, 2)
         do i = 1, size(kvt_gw, 1)
           kvt_gw(i, k) = 0._kind_phys
@@ -166,7 +166,7 @@ contains
     ! Determine the interface densities and Brunt-Vaisala frequencies,
     ! then the midpoint Brunt-Vaisala frequencies (midpoint_interp of ni).
     !------------------------------------------------------------------------
-    !$acc parallel loop gang vector &
+    !$acc parallel loop async gang vector &
     !$acc   private(k, ti, rho, dtdp, n2, ni_k, ni_km1, mid_k, mid_km1, rdst)
     do i = 1, ncol
       ! The top interface values are calculated assuming an isothermal
@@ -204,6 +204,8 @@ contains
       nm(i, pver) = 0.5_kind_phys*(ni_k + ni_k)
     end do
 
+    ! OpenACC: kernels on the async queue; one wait before the data region ends
+    !$acc wait
     !$acc end data
 
   end subroutine gravity_wave_drag_prepare_profiles_run

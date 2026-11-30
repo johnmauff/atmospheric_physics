@@ -116,7 +116,7 @@ subroutine set_surface_coupling_vars_run(ncol, pver, ncnst, gravit, rair, phis, 
    !$acc           conv_snow, strat_prec, strat_snow, co2diag, co2prog)
 
    ! Copy over atmospheric 3-D variables to surface fields:
-   !$acc parallel loop
+   !$acc parallel loop async
    do i=1,ncol
      air_temp_bot(i) = air_temp(i,pver)
      pot_temp_bot(i) = air_temp(i,pver) * inv_ps_exner(i,pver)
@@ -129,11 +129,13 @@ subroutine set_surface_coupling_vars_run(ncol, pver, ncnst, gravit, rair, phis, 
    end do
 
    ! Calculate Sea Level Pressure (PSL):
+   ! calc_sea_level_pressure's kernel is synchronous and reads what the kernels above wrote
+   !$acc wait
    call calc_sea_level_pressure(ncol, gravit, rair, air_pres_bot, phis, &
                                 surf_pres, air_temp_bot, sea_lev_pres)
 
    ! Set surface constituent values:
-   !$acc parallel loop collapse(2)
+   !$acc parallel loop async collapse(2)
    do m = 1, ncnst
      do i = 1, ncol
        cnst_bot(i,m) = cnst_array(i,pver,m)
@@ -143,7 +145,7 @@ subroutine set_surface_coupling_vars_run(ncol, pver, ncnst, gravit, rair, phis, 
    ! Export the CO2 volume mixing ratio for surface models.
    ! do_diagnostic_co2 selects whether it is sent in the diagnostic
    ! or prognostic coupler field (for surface model).
-   !$acc kernels
+   !$acc kernels async
    co2diag(:) = 0._kind_phys
    co2prog(:) = 0._kind_phys
    !$acc end kernels
@@ -153,12 +155,12 @@ subroutine set_surface_coupling_vars_run(ncol, pver, ncnst, gravit, rair, phis, 
    if (co2_idx > 0) then
      ! Convert bottom-layer dry mass mixing ratio to ppmv expected by the coupler:
      if (do_diagnostic_co2) then
-       !$acc parallel loop
+       !$acc parallel loop async
        do i = 1, ncol
          co2diag(i) = cnst_array(i,pver,co2_idx) * dry_air_to_co2_molar_mass_ratio * 1.0e+6_kind_phys
        end do
      else
-       !$acc parallel loop
+       !$acc parallel loop async
        do i = 1, ncol
          co2prog(i) = cnst_array(i,pver,co2_idx) * dry_air_to_co2_molar_mass_ratio * 1.0e+6_kind_phys
        end do
@@ -169,7 +171,7 @@ subroutine set_surface_coupling_vars_run(ncol, pver, ncnst, gravit, rair, phis, 
    ! Precipation and snow rates from shallow convection, deep convection and stratiform processes.
    ! Compute total convective and stratiform precipitation and snow rates
    !
-   !$acc parallel loop
+   !$acc parallel loop async
    do i=1,ncol
       conv_prec(i)  = prec_dp(i) + prec_sh(i)
       conv_snow(i)  = snow_dp(i) + snow_sh(i)
@@ -180,6 +182,8 @@ subroutine set_surface_coupling_vars_run(ncol, pver, ncnst, gravit, rair, phis, 
 
    end if  ! errcode == 0
 
+   ! OpenACC: kernels on the async queue; one wait before the data region ends
+   !$acc wait
    !$acc end data
 
 end subroutine set_surface_coupling_vars_run

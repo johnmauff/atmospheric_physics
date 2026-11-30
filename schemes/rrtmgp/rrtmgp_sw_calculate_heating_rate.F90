@@ -25,11 +25,11 @@ CONTAINS
       errflg = 0
 
       !$acc data copyin(rpdel, flux_net, flux_net_clrsky) copy(hrate, hrate_clrsky)
-      !$acc kernels
+      !$acc kernels async
       hrate = 0.0_kind_phys
       !$acc end kernels
 
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = ktopcam, pver
          do i = 1, size(hrate, 1)
             ! top - bottom
@@ -39,6 +39,8 @@ CONTAINS
                     gravit * rpdel(i,k)
          end do
       end do
+      ! OpenACC: kernels on the async queue; one wait before the data region ends
+      !$acc wait
       !$acc end data
 
    end subroutine rrtmgp_sw_calculate_heating_rate_run

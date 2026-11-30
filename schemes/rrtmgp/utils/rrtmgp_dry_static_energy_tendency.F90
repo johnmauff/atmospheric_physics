@@ -51,17 +51,19 @@ subroutine rrtmgp_dry_static_energy_tendency_run(pdel, calc_sw_heat, calc_lw_hea
    errflg = 0
 
    if (calc_sw_heat) then
-      !$acc kernels copyin(qrs, pdel) copy(qrs_prime)
+      !$acc kernels async copyin(qrs, pdel) copy(qrs_prime)
       qrs_prime(:,:) = qrs(:,:) / pdel(:,:)
       !$acc end kernels
    end if
 
    if (calc_lw_heat) then
-      !$acc kernels copyin(qrl, pdel) copy(qrl_prime)
+      !$acc kernels async copyin(qrl, pdel) copy(qrl_prime)
       qrl_prime(:,:) = qrl(:,:) / pdel(:,:)
       !$acc end kernels
    end if
 
+  ! OpenACC: kernels on the async queue (their own data clauses); wait before returning
+  !$acc wait
 end subroutine rrtmgp_dry_static_energy_tendency_run
 
 !================================================================================================

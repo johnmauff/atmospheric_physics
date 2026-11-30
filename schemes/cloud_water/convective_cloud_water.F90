@@ -99,7 +99,7 @@ contains
     !$acc              fresh, fredp, frecu, fretot)
 
     if (conv_water_in_rad /= conv_water_arith_avg .and. conv_water_in_rad /= conv_water_emis_avg) then
-      !$acc kernels
+      !$acc kernels async
       totg_liq(:, :) = 0._kind_phys
       totg_ice(:, :) = 0._kind_phys
       conv_liq(:, :) = 0._kind_phys
@@ -126,14 +126,14 @@ contains
     ! 1. Effective mean in-cloud convective ice/liquid (deep+shallow) !
     ! 2. Effective mean in-cloud total ice/liquid (ls+convective)     !
     ! --------------------------------------------------------------- !
-    !$acc kernels
+    !$acc kernels async
     fresh(:, :) = 0._kind_phys
     fredp(:, :) = 0._kind_phys
     frecu(:, :) = 0._kind_phys
     fretot(:, :) = 0._kind_phys
     !$acc end kernels
 
-    !$acc parallel loop gang vector collapse(2) &
+    !$acc parallel loop async gang vector collapse(2) &
     !$acc   private(cu_icwmr, ls_icwmr, tot_icwmr, ls_frac, tot0_frac, cu0_frac, dp0_frac, &
     !$acc           sh0_frac, kabs, kabsi, alpha, dp0, sh0, ls_ice_mass_frac)
     do k = 1, pver
@@ -247,6 +247,8 @@ contains
 
     end if
 
+    ! OpenACC: kernels on the async queue; one wait before the data region ends
+    !$acc wait
     !$acc end data
 
   end subroutine convective_cloud_water_run
