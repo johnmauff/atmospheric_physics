@@ -135,7 +135,7 @@ CONTAINS
       !$acc data present(pint, p_trop, fnl, fcnl, qrl, qrlc) &
       !$acc      create(qrl_cp, qrlc_cp, lwcf, fln200, fln200c, flnr)
 
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = 1, size(qrl, 2)
          do i = 1, size(qrl, 1)
             qrl_cp(i,k) = qrl(i,k)/cpair
@@ -143,10 +143,12 @@ CONTAINS
          end do
       end do
 
+      !$acc wait  ! the helper's kernels are synchronous
       call difference_at_level(flwc%fluxes%flux_up, flw%fluxes%flux_up, ktoprad, lwcf)
 
       ! FLN200 and FLNR (vertinterp, default method, one column at a time)
       nbad = 0
+      !$acc wait
       !$acc parallel loop reduction(+:nbad)
       do i = 1, ncol
          call vertinterp_column(i, pverp, pint, 20000._kind_phys, fnl,  fln200(i),  ok200)
@@ -185,6 +187,8 @@ CONTAINS
          call history_out_field('FULC'//diag(diag_index),    flwc%fluxes%flux_up(:, ktoprad:))
       end if
 
+      ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+      !$acc wait
       !$acc end data
 
       if (nbad > 0) then

@@ -87,20 +87,22 @@ contains
     ! Runs on the device: history_out_field accumulates device data in
     ! place (gpu-history-accumulate). Same arithmetic as before.
     !$acc data present(dttdf, dttke) create(ftem)
-    !$acc parallel loop collapse(2)
+    !$acc parallel loop async collapse(2)
     do k = 1, size(ftem,2)
       do i = 1, size(ftem,1)
         ftem(i,k) = dttdf(i,k) / cpair
       end do
     end do
     call history_out_field('TTGWSDFORO', ftem)
-    !$acc parallel loop collapse(2)
+    !$acc parallel loop async collapse(2)
     do k = 1, size(ftem,2)
       do i = 1, size(ftem,1)
         ftem(i,k) = dttke(i,k) / cpair
       end do
     end do
     call history_out_field('TTGWSKEORO', ftem)
+    ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+    !$acc wait
     !$acc end data
 
     call history_out_field('TAUGWX', tau0x)

@@ -162,7 +162,7 @@ CONTAINS
       !$acc             flux_sw_dn, flux_sw_clr_up, flux_sw_clr_dn, swcf, fsn200, &
       !$acc             fsn200c, fsnr, qrs_cp, qrsc_cp)
 
-      !$acc parallel loop
+      !$acc parallel loop async
       do i = 1, ncol
          solin(i) = 0.0_kind_phys
          fsntoa(i) = 0.0_kind_phys
@@ -171,7 +171,7 @@ CONTAINS
          fsdsc(i) = 0.0_kind_phys
          fsds(i) = 0.0_kind_phys
       end do
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = 1, pverp
          do i = 1, ncol
             flux_sw_up(i,k) = 0.0_kind_phys
@@ -184,6 +184,7 @@ CONTAINS
       ! Daylit columns from the flux objects (nday columns) to the CAM grid.
       ! With no daylit columns the flux arrays have no device copies.
       if (nday > 0) then
+         !$acc wait  ! the helper's kernels are synchronous
          call scatter_daylit(nday, idxday, nlay, ktopcam, ktoprad,          &
               fsw%fluxes%flux_up, fsw%fluxes%flux_dn, fsw%fluxes%flux_net,  &
               fswc%fluxes%flux_up, fswc%fluxes%flux_dn, fswc%fluxes%flux_net, &
@@ -191,11 +192,11 @@ CONTAINS
               flux_sw_up, flux_sw_dn, flux_sw_clr_up, flux_sw_clr_dn)
       end if
 
-      !$acc parallel loop
+      !$acc parallel loop async
       do i = 1, ncol
          swcf(i) = fsntoa(i) - fsntoac(i)
       end do
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = 1, size(qrs, 2)
          do i = 1, size(qrs, 1)
             qrs_cp(i,k) = qrs(i,k)/cpair
@@ -205,6 +206,7 @@ CONTAINS
 
       ! FSN200 and FSNR (vertinterp, default method, one column at a time)
       nbad = 0
+      !$acc wait
       !$acc parallel loop reduction(+:nbad)
       do i = 1, ncol
          call vertinterp_column(i, pverp, pint, 20000._kind_phys, fns,  fsn200(i),  ok200)
@@ -250,6 +252,8 @@ CONTAINS
          call history_out_field('FUSC'//diag(diag_index),    flux_sw_clr_up)
       end if
 
+      ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+      !$acc wait
       !$acc end data
 
       if (nbad > 0) then

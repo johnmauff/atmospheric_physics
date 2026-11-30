@@ -138,6 +138,7 @@ CONTAINS
       !$acc      create(freqzm, pcont, pconb, mu_out, md_out)
 
       lengath = 0
+      !$acc wait
       !$acc parallel loop reduction(+:lengath)
       do i = 1, size(ideep)
          if (ideep(i) > 0) lengath = lengath + 1
@@ -146,13 +147,13 @@ CONTAINS
 
       call history_out_field('CAPE', cape)
 
-      !$acc parallel loop
+      !$acc parallel loop async
       do i = 1, ncol
          freqzm(i) = 0._kind_phys
          pcont(i) = ps(i)
          pconb(i) = ps(i)
       end do
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = 1, pver
          do i = 1, ncol
             mu_out(i,k) = 0._kind_phys
@@ -160,7 +161,7 @@ CONTAINS
          end do
       end do
       ! ideep(1:lengath) are distinct columns, so the scatters run in parallel
-      !$acc parallel loop
+      !$acc parallel loop async
       do i = 1,lengath
          freqzm(ideep(i)) = 1.0_kind_phys
       end do
@@ -171,7 +172,7 @@ CONTAINS
 
    ! Store upward and downward mass fluxes in un-gathered arrays
    ! + convert from hPa s-1 to kg m-2 s-1
-   !$acc parallel loop collapse(2) private(ii)
+   !$acc parallel loop async collapse(2) private(ii)
    do i=1,lengath
       do k=1,pver
          ii = ideep(i)
@@ -185,7 +186,7 @@ CONTAINS
 
    call history_out_field('DLFZM'   ,dlf)
 
-   !$acc parallel loop
+   !$acc parallel loop async
    do i = 1,lengath
        if (maxg(i).gt.jt(i)) then
           pcont(ideep(i)) = pap(ideep(i),jt(i))  ! gathered array (or jctop ungathered)
@@ -215,6 +216,8 @@ CONTAINS
    call history_out_field('ZMICUD', icwdu)
    call history_out_field('ZMICVU', icwuv)
    call history_out_field('ZMICVD', icwdv)
+   ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+   !$acc wait
    !$acc end data
 
    end subroutine zm_diagnostics_run

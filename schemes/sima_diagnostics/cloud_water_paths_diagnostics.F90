@@ -104,7 +104,7 @@ contains
 
       ! The in-cloud ice/liquid paths are the radiation inputs iciwp/iclwp;
       ! the grid-box paths are those weighted by cloud fraction.
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = 1, pver
          do i = 1, ncol
             gicewp(i,k) = iciwp(i,k)*cld(i,k)
@@ -114,7 +114,7 @@ contains
          end do
       end do
 
-      !$acc parallel loop
+      !$acc parallel loop async
       do i = 1, ncol
          tgicewp(i) = 0._kind_phys
          tgliqwp(i) = 0._kind_phys
@@ -140,6 +140,8 @@ contains
       call history_out_field('TGCLDIWP', tgicewp)
       call history_out_field('ICLDTWP',  cwp)
       call history_out_field('ICLDIWP',  iciwp)
+      ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+      !$acc wait
       !$acc end data
       call history_out_field('CLDFSNOW', cldfsnow)
       call history_out_field('CLDFGRAU', cldfgrau)

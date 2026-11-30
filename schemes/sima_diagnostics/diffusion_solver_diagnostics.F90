@@ -259,7 +259,7 @@ contains
       !$acc             q1_cldice, tend_q_wv, tend_q_cldliq, tend_q_cldice)
 
       ! Extract constituent fluxes from coupler upward constituent fluxes
-      !$acc kernels
+      !$acc kernels async
       if(const_wv_idx > 0) then
         cam_in_cflx_wv(:ncol)     = cam_in_cflx(:ncol, const_wv_idx)
         q0_wv(:ncol, :)           = q0(:ncol, :, const_wv_idx)
@@ -296,6 +296,7 @@ contains
       !$acc end kernels
 
       ! Call the diagnostic profile calculation subroutine
+      !$acc wait  ! the helper's kernels are synchronous
       call vertical_diffusion_diagnostic_profiles( &
            ncol                 = ncol, &
            pver                 = pver, &
@@ -430,7 +431,7 @@ contains
 
       ! Normalize kinetic energy dissipation heating for history output
       ! Convert from [J kg-1] to [K s-1]
-      !$acc kernels
+      !$acc kernels async
       dtvke(:ncol, :pver) = dtk(:ncol, :pver) / cpair / dt
 
       ! Normalize dry static energy tendency for history output
@@ -441,6 +442,8 @@ contains
       ! Output diagnostics
       call history_out_field('DTVKE', dtvke)
       call history_out_field('DTV',   dtv)
+      ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+      !$acc wait
       !$acc end data
 
   end subroutine vertical_diffusion_tendencies_diagnostics_run

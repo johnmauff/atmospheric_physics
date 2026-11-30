@@ -166,7 +166,7 @@ contains
     ! Runs on the device: history_out_field accumulates device data in
     ! place (gpu-history-accumulate). Same arithmetic as before.
     !$acc data present(cmfdt, cmfmc_sh) create(cmfdt_k, freqsh)
-    !$acc parallel loop collapse(2)
+    !$acc parallel loop async collapse(2)
     do k = 1, size(cmfdt,2)
       do i = 1, size(cmfdt,1)
         cmfdt_k(i,k) = cmfdt(i,k)/cpair
@@ -190,7 +190,7 @@ contains
 
     ! Calculate fractional occurrence of shallow convection
     ! maxval(cmfmc_sh(i,:)) > 0 <=> some level of the column is > 0
-    !$acc parallel loop
+    !$acc parallel loop async
     do i = 1, ncol
       freqsh(i) = 0._kind_phys
       !$acc loop seq
@@ -201,6 +201,8 @@ contains
       enddo
     enddo
     call history_out_field('FREQSH', freqsh)
+    ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+    !$acc wait
     !$acc end data
 
     call history_out_field('DQP',     qc_sh)
@@ -253,21 +255,21 @@ contains
     ! Runs on the device: history_out_field accumulates device data in
     ! place (gpu-history-accumulate). Same arithmetic as before.
     !$acc data present(tend_s, tend_s_snwprd, tend_s_snwevmlt) create(ftem)
-    !$acc parallel loop collapse(2)
+    !$acc parallel loop async collapse(2)
     do k = 1, size(ftem,2)
       do i = 1, size(ftem,1)
         ftem(i,k) = tend_s(i,k)/cpair
       end do
     end do
     call history_out_field('EVAPTCM', ftem)
-    !$acc parallel loop collapse(2)
+    !$acc parallel loop async collapse(2)
     do k = 1, size(ftem,2)
       do i = 1, size(ftem,1)
         ftem(i,k) = tend_s_snwprd(i,k)/cpair
       end do
     end do
     call history_out_field('FZSNTCM', ftem)
-    !$acc parallel loop collapse(2)
+    !$acc parallel loop async collapse(2)
     do k = 1, size(ftem,2)
       do i = 1, size(ftem,1)
         ftem(i,k) = tend_s_snwevmlt(i,k)/cpair
@@ -280,6 +282,8 @@ contains
     call history_out_field('HKFLXPRC', flxprec)
     call history_out_field('HKFLXSNW', flxsnow)
     call history_out_field('HKEIHEAT', tend_s)
+    ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+    !$acc wait
     !$acc end data
     call history_out_field('EVAPQCM',  tend_q)
     call history_out_field('PRECSH',   precc)
@@ -322,16 +326,18 @@ contains
     ! Runs on the device: history_out_field accumulates device data in
     ! place (gpu-history-accumulate). Same values as before.
     !$acc data present(cnt, cnb) create(cldtop, cldbot)
-    !$acc parallel loop
+    !$acc parallel loop async
     do i = 1, size(cnt)
       cldtop(i) = real(cnt(i), kind_phys)
     end do
-    !$acc parallel loop
+    !$acc parallel loop async
     do i = 1, size(cnb)
       cldbot(i) = real(cnb(i), kind_phys)
     end do
     call history_out_field('CLDTOP',  cldtop)
     call history_out_field('CLDBOT',  cldbot)
+    ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+    !$acc wait
     !$acc end data
     call history_out_field('PCLDTOP', p_cnt)
     call history_out_field('PCLDBOT', p_cnb)

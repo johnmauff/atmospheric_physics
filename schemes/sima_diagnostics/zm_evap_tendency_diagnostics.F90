@@ -69,21 +69,21 @@ CONTAINS
    ! Runs on the device: history_out_field accumulates device data in
    ! place (gpu-history-accumulate). Same arithmetic as before.
    !$acc data present(heat, tend_s_snwprd, tend_s_snwevmlt) create(ftem)
-   !$acc parallel loop collapse(2)
+   !$acc parallel loop async collapse(2)
    do k = 1, pver
       do i = 1, ncol
          ftem(i,k) = heat(i,k)/cpair
       end do
    end do
    call history_out_field('EVAPTZM ',ftem)
-   !$acc parallel loop collapse(2)
+   !$acc parallel loop async collapse(2)
    do k = 1, pver
       do i = 1, ncol
          ftem(i,k) = tend_s_snwprd(i,k)/cpair
       end do
    end do
    call history_out_field('FZSNTZM ',ftem)
-   !$acc parallel loop collapse(2)
+   !$acc parallel loop async collapse(2)
    do k = 1, pver
       do i = 1, ncol
          ftem(i,k) = tend_s_snwevmlt(i,k)/cpair
@@ -91,6 +91,8 @@ CONTAINS
    end do
    call history_out_field('EVSNTZM ',ftem)
    call history_out_field('ZMEIHEAT', heat)
+   ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+   !$acc wait
    !$acc end data
    call history_out_field('EVAPQZM ',qtnd)
 

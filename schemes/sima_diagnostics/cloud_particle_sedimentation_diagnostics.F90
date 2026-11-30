@@ -73,11 +73,11 @@ contains
       !$acc data present(sfliq, snow_sed) create(prec_sed, rain_sed)
 
       ! repeat computation of prec_sed here for diagnostics [m s-1]
-      !$acc parallel loop
+      !$acc parallel loop async
       do i = 1, ncol
          prec_sed(i) = sfliq(i)/rhofw + snow_sed(i)
       end do
-      !$acc parallel loop
+      !$acc parallel loop async
       do i = 1, size(sfliq)
          rain_sed(i) = sfliq(i)/rhofw
       end do
@@ -91,6 +91,8 @@ contains
       call history_out_field('PRECSED', prec_sed) ! calculated as m s-1
       call history_out_field('SNOWSED', snow_sed) ! already in m s-1
       call history_out_field('RAINSED', rain_sed) ! convert from kg m-2 s-1 to m s-1 (precip units) for output
+      ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+      !$acc wait
       !$acc end data
 
    end subroutine cloud_particle_sedimentation_diagnostics_run

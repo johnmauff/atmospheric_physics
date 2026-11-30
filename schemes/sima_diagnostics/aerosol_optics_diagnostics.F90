@@ -279,7 +279,7 @@ contains
       ! Derived quantities, per-level extinction [m-1] and absorption
       ! [m-1], LW diagnostics
       !-----------------------------------------------------------------
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = 1, pver
         do icol = 1, ncol
           mass(icol,k) = pdeldry(icol,k) * rga
@@ -303,7 +303,7 @@ contains
       ! above the tropopause), copies of the per-species fields for
       ! fillvalue modification
       !-----------------------------------------------------------------
-      !$acc parallel loop
+      !$acc parallel loop async
       do icol = 1, ncol
         ! aodvis and ssavis are already computed in aerosol_optics_run
         aodvis_l(icol) = aodvis(icol)
@@ -399,7 +399,7 @@ contains
       ! Apply fillvalue to night columns for day-only variants
       ! (idxnite(1:nnite) are distinct columns)
       !-----------------------------------------------------------------
-      !$acc parallel loop
+      !$acc parallel loop async
       do i = 1, nnite
         aodvis_l(idxnite(i))  = fillvalue
         aoduv(idxnite(i))     = fillvalue
@@ -426,7 +426,7 @@ contains
         burdensoa_l(idxnite(i))     = fillvalue
         burdenseasalt_l(idxnite(i)) = fillvalue
       end do
-      !$acc parallel loop collapse(2)
+      !$acc parallel loop async collapse(2)
       do k = 1, pver
         do i = 1, nnite
           extinct(idxnite(i), k)    = fillvalue
@@ -481,11 +481,11 @@ contains
 
       ! Per-aerosol visible OD (ODV_<name>), day-only with fillvalue
       do iaer = 1, min(num_bulk_aer, num_odv)
-        !$acc parallel loop
+        !$acc parallel loop async
         do icol = 1, ncol
           odv_tmp(icol) = odv_col_aod(icol, iaer)
         end do
-        !$acc parallel loop
+        !$acc parallel loop async
         do i = 1, nnite
           odv_tmp(idxnite(i)) = fillvalue
         end do
@@ -495,10 +495,13 @@ contains
       ! Output diagnostics for active climate and diagnostic lists
       do ilist = 0, N_DIAG
         if (active_calls(ilist)) then
+          !$acc wait  ! the helper's kernels are synchronous
           call rad_aer_diag_out(ilist, constituents, pdeldry, ncol)
         end if
       end do
 
+      ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+      !$acc wait
       !$acc end data
 
    end subroutine aerosol_optics_diagnostics_run
