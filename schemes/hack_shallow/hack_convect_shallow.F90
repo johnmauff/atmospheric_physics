@@ -99,7 +99,7 @@ contains
     if(amIRoot) then
       write(iulog,*) 'tuning parameters hack_convect_shallow: cmftau',cmftau
       write(iulog,*) 'tuning parameters hack_convect_shallow: c0',c0
-    endif
+    end if
 
     ! host model physical constants
     cp      = cpair
@@ -123,12 +123,12 @@ contains
           limcnv = k
         endif
       enddo
-    endif
+    end if
 
     if(amIRoot) then
       write(iulog,*) "hack_convect_shallow_init: convection will be capped at interface ", limcnv, &
                      "which is ", pref_edge(limcnv), " pascals"
-    endif
+    end if
 
     ! flags for whether this shallow convection scheme
     ! calculates and provides convective cloud fractions
