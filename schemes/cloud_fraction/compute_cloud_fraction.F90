@@ -256,7 +256,7 @@ contains
     !$acc      create(dthdpmn, es, qs, rh, theta, thetas, rpdeli, kdthdp, esl, esi)
 
     ! set defaults for rhu00 - arbitrary number larger than 1.0 (100%)
-    !$acc kernels async
+    !$acc kernels async default(present)
     rhu00(:, :) = 2.0_kind_phys
     !$acc end kernels
     ! define rh perturbation in order to estimate rhdfda
@@ -294,7 +294,7 @@ contains
       end do
     end if
 
-    !$acc kernels async
+    !$acc kernels async default(present)
     cloud = 0._kind_phys
     icecldf = 0._kind_phys
     liqcldf = 0._kind_phys

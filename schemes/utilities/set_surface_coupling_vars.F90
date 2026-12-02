@@ -145,7 +145,7 @@ subroutine set_surface_coupling_vars_run(ncol, pver, ncnst, gravit, rair, phis, 
    ! Export the CO2 volume mixing ratio for surface models.
    ! do_diagnostic_co2 selects whether it is sent in the diagnostic
    ! or prognostic coupler field (for surface model).
-   !$acc kernels async
+   !$acc kernels async default(present)
    co2diag(:) = 0._kind_phys
    co2prog(:) = 0._kind_phys
    !$acc end kernels

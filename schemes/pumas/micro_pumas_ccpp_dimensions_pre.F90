@@ -193,7 +193,7 @@ contains
 
     ! Whole-array copies into the PUMAS arrays: one kernel each; the arrays
     ! get OpenACC's implicit present-or-copy.
-    !$acc kernels
+    !$acc kernels default(present)
 
 
 ! Microphysics runs only over levels trop_cloud_top_lev:nlev (the bottom micro_nlev

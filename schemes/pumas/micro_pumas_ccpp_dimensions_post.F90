@@ -340,7 +340,7 @@ contains
     ! Whole-array copies out of the PUMAS arrays and zeroing above the top
     ! level: one kernel each; the arrays get OpenACC's implicit
     ! present-or-copy.
-    !$acc kernels
+    !$acc kernels default(present)
 
     ! Copy PUMAS outputs (levels 1:micro_nlev) back onto host levels trop_cloud_top_lev:nlev.
     qcsinksum_rate1ord(:,trop_cloud_top_lev:)   = real(pumas_qcsinksum_rate1ord(:ncol,:), kind_phys)
