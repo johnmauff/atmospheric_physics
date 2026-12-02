@@ -90,6 +90,7 @@
       <value>${DIN_LOC_ROOT}/atm/cam/solar/SolarForcingCMIP7piControl_c20250103.nc</value>
       <value sim_type="historical">${DIN_LOC_ROOT}/atm/cam/solar/SolarForcingCMIP7-4.6_18491230-20240101_sumEPP_c20250630.nc</value>
       <value aquaplanet="1" phys_suite="cam4">NONE</value>
+      <value aquaplanet="1" phys_suite="cam5">${DIN_LOC_ROOT}/atm/cam/solar/ape_solar_ave_tsi_1365.nc</value>
     </values>
   </entry>
   <entry id="solar_data_type">

@@ -126,6 +126,8 @@
     </desc>
     <values>
       <value>1.0D0</value>
+      <!-- CAM default (non-CLUBB) -->
+      <value phys_suite="cam5">1.1D0</value>
     </values>
   </entry>
   <entry id="cldfrc2m_qist_min">
@@ -152,6 +154,8 @@
     </desc>
     <values>
       <value>1.0D-3</value>
+      <!-- CAM default -->
+      <value phys_suite="cam5">5.0D-3</value>
     </values>
   </entry>
   <entry id="cldfrc2m_do_subgrid_growth">

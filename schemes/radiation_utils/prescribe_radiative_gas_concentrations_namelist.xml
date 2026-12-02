@@ -90,6 +90,7 @@
       <value>1760.0e-9</value>
       <value sim_year="1850">791.6e-9</value>
       <value aquaplanet="1" phys_suite="cam4">1650.0e-9</value>
+      <value aquaplanet="1" phys_suite="cam5">1650.0e-9</value>
     </values>
   </entry>
   <entry id="prescribed_co2_vmr">
@@ -107,6 +108,7 @@
       <value>367.0e-6</value>
       <value sim_year="1850">284.7e-6</value>
       <value aquaplanet="1" phys_suite="cam4">348.0e-6</value>
+      <value aquaplanet="1" phys_suite="cam5">348.0e-6</value>
     </values>
   </entry>
   <entry id="prescribed_cfc11_vmr">
@@ -156,6 +158,7 @@
       <value>316.0e-9</value>
       <value sim_year="1850">275.68e-9</value>
       <value aquaplanet="1" phys_suite="cam4">306.0e-9</value>
+      <value aquaplanet="1" phys_suite="cam5">306.0e-9</value>
     </values>
   </entry>
 

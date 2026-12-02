@@ -39,7 +39,7 @@ contains
     ! Convective snow rate (water equivalent)
     call history_add_field('PRECSC', 'lwe_convective_snowfall_rate_at_surface', horiz_only, 'avg', 'm s-1')
     ! Large-scale (stable) snow rate (water equivalent)
-    call history_add_field('PRECSL', 'lwe_snow_and_cloud_ice_precipitation_rate_at_surface_due_to_microphysics', horiz_only, 'avg', 'm s-1')
+    call history_add_field('PRECSL', 'lwe_large_scale_snowfall_rate_at_surface', horiz_only, 'avg', 'm s-1')
 
     ! Surface fluxes received from the coupler
     call history_add_field('SHFLX',  'surface_upward_sensible_heat_flux_from_coupler', horiz_only, 'avg', 'W m-2')

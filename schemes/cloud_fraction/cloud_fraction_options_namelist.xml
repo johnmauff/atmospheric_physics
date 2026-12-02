@@ -175,6 +175,8 @@
     </desc>
     <values>
       <value>75000.0D0</value>
+      <!-- CAM: 40000 with the UW PBL (pbl="uw", all dycores) -->
+      <value phys_suite="cam5">40000.0D0</value>
     </values>
   </entry>
   <entry id="cldfrc_premib">
