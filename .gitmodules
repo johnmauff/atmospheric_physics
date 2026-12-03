@@ -25,7 +25,7 @@
         fxDONOTUSEurl = https://github.com/larson-group/clubb_release
 [submodule "tempo"]
 	path = schemes/tempo/tempo
-	url = https://github.com/NCAR/TEMPO.git
-	fxtag = tempo_v3.1.2
+	url = https://github.com/johnmauff/TEMPO.git
+	fxtag = d24640fe32753bd4efd754e33eab302ae8ca2a41
 	fxrequired = AlwaysRequired
 	fxDONOTUSEurl = https://github.com/NCAR/TEMPO.git
