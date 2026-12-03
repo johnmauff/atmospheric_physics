@@ -16,8 +16,8 @@ contains
             tempo_cfgs, &
             errmsg, errflg)
         use ccpp_kinds, only: kind_phys
-        use module_mp_tempo_cfgs, only: ty_tempo_cfgs, set_tempo_table_names
-        use module_mp_tempo_driver, only: tempo_init
+        use module_mp_tempo_cfgs, only: ty_tempo_cfgs, ty_tempo_table_cfgs, set_tempo_table_names
+        use module_mp_tempo_driver, only: tempo_init, tempo_set_table_cfgs
         use module_mp_tempo_params, only: pi, lvap0, lfus, lsub, rv, rdry, cp, t0, r_uni, rho_w, &
                                           initialize_parameters
 
@@ -28,6 +28,8 @@ contains
         type(ty_tempo_cfgs), intent(out) :: tempo_cfgs
         character(*), intent(out) :: errmsg
         integer, intent(out) :: errflg
+
+        type(ty_tempo_table_cfgs) :: table_cfgs
 
         errmsg = ''
         errflg = 0
@@ -54,11 +56,13 @@ contains
         ! Custom TEMPO table names need to be set before calling `tempo_init`.
         call set_tempo_table_names( &
             ccn_table_name, qrqg_table_name, qrqs_table_name, freezewater_table_name, &
-            errmsg, errflg)
+            table_cfgs, errmsg, errflg)
 
         if (errflg /= 0) then
             return
         end if
+
+        call tempo_set_table_cfgs(table_cfgs)
 
         call tempo_init( &
             aerosolaware_flag=aerosol_aware, &

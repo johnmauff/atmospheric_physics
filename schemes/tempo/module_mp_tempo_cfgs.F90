@@ -9,11 +9,6 @@ module module_mp_tempo_cfgs
 
     integer, parameter :: table_name_len = 100
 
-    character(table_name_len), target :: ccn_table_name_target = ''
-    character(table_name_len), target :: qrqg_table_name_target = ''
-    character(table_name_len), target :: qrqs_table_name_target = ''
-    character(table_name_len), target :: freezewater_table_name_target = ''
-
     !> \section arg_table_ty_tempo_cfgs Argument Table
     !! \htmlinclude ty_tempo_cfgs.html
     type :: ty_tempo_cfgs
@@ -41,35 +36,38 @@ module module_mp_tempo_cfgs
         procedure :: get_nc_val => resolve_nc_value
     end type
 
+    ! Plain components with TEMPO's defaults; `set_tempo_table_names` fills an instance from the
+    ! namelist, and `mp_tempo_init` hands it to TEMPO with `tempo_set_table_cfgs`.
     type :: ty_tempo_table_cfgs
         !! ccn table name
-        character(table_name_len), pointer :: ccn_table_name => ccn_table_name_target
+        character(table_name_len) :: ccn_table_name = 'ccn_activate.bin'
         !! rain-graupel collection table name
-        character(table_name_len), pointer :: qrqg_table_name => qrqg_table_name_target
+        character(table_name_len) :: qrqg_table_name = 'qr_acr_qg_data_tempo_v3'
         !! rain-snow collection table name
-        character(table_name_len), pointer :: qrqs_table_name => qrqs_table_name_target
+        character(table_name_len) :: qrqs_table_name = 'qr_acr_qs_data_tempo_v3'
         !! freeze water collection table name
-        character(table_name_len), pointer :: freezewater_table_name => freezewater_table_name_target
+        character(table_name_len) :: freezewater_table_name = 'freeze_water_data_tempo_v3'
     end type
 contains
     subroutine set_tempo_table_names( &
             ccn_table_name, qrqg_table_name, qrqs_table_name, freezewater_table_name, &
-            errmsg, errflg)
+            table_cfgs, errmsg, errflg)
         character(*), intent(in) :: ccn_table_name
         character(*), intent(in) :: qrqg_table_name
         character(*), intent(in) :: qrqs_table_name
         character(*), intent(in) :: freezewater_table_name
+        type(ty_tempo_table_cfgs), intent(out) :: table_cfgs
         character(*), intent(out) :: errmsg
         integer, intent(out) :: errflg
 
         logical :: exist
 
-        ccn_table_name_target = trim(adjustl(ccn_table_name))
-        qrqg_table_name_target = trim(adjustl(qrqg_table_name))
-        qrqs_table_name_target = trim(adjustl(qrqs_table_name))
-        freezewater_table_name_target = trim(adjustl(freezewater_table_name))
+        table_cfgs % ccn_table_name = trim(adjustl(ccn_table_name))
+        table_cfgs % qrqg_table_name = trim(adjustl(qrqg_table_name))
+        table_cfgs % qrqs_table_name = trim(adjustl(qrqs_table_name))
+        table_cfgs % freezewater_table_name = trim(adjustl(freezewater_table_name))
 
-        inquire(file=trim(adjustl(ccn_table_name_target)), iomsg=errmsg, iostat=errflg, exist=exist)
+        inquire(file=trim(adjustl(table_cfgs % ccn_table_name)), iomsg=errmsg, iostat=errflg, exist=exist)
 
         if (errflg /= 0) then
             return
@@ -77,13 +75,13 @@ contains
 
         if (.not. exist) then
             errmsg = 'set_tempo_table_names: CCN activation table does not exist at ' // &
-                trim(adjustl(ccn_table_name_target))
+                trim(adjustl(table_cfgs % ccn_table_name))
             errflg = 1
 
             return
         end if
 
-        inquire(file=trim(adjustl(qrqg_table_name_target)), iomsg=errmsg, iostat=errflg, exist=exist)
+        inquire(file=trim(adjustl(table_cfgs % qrqg_table_name)), iomsg=errmsg, iostat=errflg, exist=exist)
 
         if (errflg /= 0) then
             return
@@ -91,13 +89,13 @@ contains
 
         if (.not. exist) then
             errmsg = 'set_tempo_table_names: Rain-graupel collection table does not exist at ' // &
-                trim(adjustl(qrqg_table_name_target))
+                trim(adjustl(table_cfgs % qrqg_table_name))
             errflg = 1
 
             return
         end if
 
-        inquire(file=trim(adjustl(qrqs_table_name_target)), iomsg=errmsg, iostat=errflg, exist=exist)
+        inquire(file=trim(adjustl(table_cfgs % qrqs_table_name)), iomsg=errmsg, iostat=errflg, exist=exist)
 
         if (errflg /= 0) then
             return
@@ -105,13 +103,13 @@ contains
 
         if (.not. exist) then
             errmsg = 'set_tempo_table_names: Rain-snow collection table does not exist at ' // &
-                trim(adjustl(qrqs_table_name_target))
+                trim(adjustl(table_cfgs % qrqs_table_name))
             errflg = 1
 
             return
         end if
 
-        inquire(file=trim(adjustl(freezewater_table_name_target)), iomsg=errmsg, iostat=errflg, exist=exist)
+        inquire(file=trim(adjustl(table_cfgs % freezewater_table_name)), iomsg=errmsg, iostat=errflg, exist=exist)
 
         if (errflg /= 0) then
             return
@@ -119,7 +117,7 @@ contains
 
         if (.not. exist) then
             errmsg = 'set_tempo_table_names: Freeze water collection table does not exist at ' // &
-                trim(adjustl(freezewater_table_name_target))
+                trim(adjustl(table_cfgs % freezewater_table_name))
             errflg = 1
 
             return
