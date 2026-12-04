@@ -1,7 +1,7 @@
 [submodule "mmm-physics"]
 	path = schemes/mmm/mmm_physics
-	url = https://github.com/NCAR/MMM-physics.git
-	fxtag = 20251208-CAM-SIMA
+	url = https://github.com/johnmauff/MMM-physics.git
+	fxtag = bd629235aee0a3b88f4d4f21f28364e17cb32470
 	fxrequired = AlwaysRequired
 	fxDONOTUSEurl = https://github.com/NCAR/MMM-physics.git
 [submodule "pumas"]
