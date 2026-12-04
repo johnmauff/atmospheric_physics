@@ -107,7 +107,7 @@ contains
 
   !> \section arg_table_temp_to_virtual_temp_run Argument Table
   !! \htmlinclude temp_to_virtual_temp_run.html
-  pure subroutine temp_to_virtual_temp_run(ncol, nz, temp, zvirv, qv, virtual_temp, &
+  subroutine temp_to_virtual_temp_run(ncol, nz, temp, zvirv, qv, virtual_temp, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -121,10 +121,13 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    integer :: k
+    integer :: k, i
 
+    !$acc parallel loop collapse(2) copyin(temp, zvirv, qv) copy(virtual_temp)
     do k = 1, nz
-      virtual_temp(:ncol, k) = temp(:ncol, k) * (1.0_kind_phys + zvirv(:ncol, k) * qv(:ncol, k))
+      do i = 1, ncol
+        virtual_temp(i, k) = temp(i, k) * (1.0_kind_phys + zvirv(i, k) * qv(i, k))
+      end do
     end do
 
     errmsg = ''
@@ -187,7 +190,7 @@ contains
 
   !> \section arg_table_calc_air_ideal_gas_density_run Argument Table
   !! \htmlinclude calc_air_ideal_gas_density_run.html
-  pure subroutine calc_air_ideal_gas_density_run(ncol, nz, rairv, pmid, virtual_temp, rho, &
+  subroutine calc_air_ideal_gas_density_run(ncol, nz, rairv, pmid, virtual_temp, rho, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -200,10 +203,13 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    integer :: k
+    integer :: k, i
 
+    !$acc parallel loop collapse(2) copyin(rairv, pmid, virtual_temp) copy(rho)
     do k = 1, nz
-      rho(:ncol, k) = pmid(:ncol, k) / (rairv(:ncol, k) * virtual_temp(:ncol, k))
+      do i = 1, ncol
+        rho(i, k) = pmid(i, k) / (rairv(i, k) * virtual_temp(i, k))
+      end do
     end do
 
     errmsg = ''
@@ -212,7 +218,7 @@ contains
 
   !> \section arg_table_calc_atmosphere_layer_thickness_run Argument Table
   !! \htmlinclude calc_atmosphere_layer_thickness_run.html
-  pure subroutine calc_atmosphere_layer_thickness_run(ncol, zi, dz, &
+  subroutine calc_atmosphere_layer_thickness_run(ncol, zi, dz, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -222,12 +228,16 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    integer :: i
+    integer :: i, k, nlay
 
     ! In CAM-SIMA, the first vertical index is at top of atmosphere.
     ! The last one is at bottom of atmosphere. The resulting `dz` is positive.
-    do i = 1, ncol
-      dz(i, :) = zi(i, 1:size(zi, 2) - 1) - zi(i, 2:size(zi, 2))
+    nlay = size(zi, 2) - 1
+    !$acc parallel loop collapse(2) copyin(zi) copy(dz)
+    do k = 1, nlay
+      do i = 1, ncol
+        dz(i, k) = zi(i, k) - zi(i, k + 1)
+      end do
     end do
 
     errmsg = ''
@@ -366,7 +376,7 @@ contains
 
   !> \section arg_table_wet_to_dry_cloud_ice_run Argument Table
   !! \htmlinclude wet_to_dry_cloud_ice_run.html
-  pure subroutine wet_to_dry_cloud_ice_run(ncol, nz, pdel, pdeldry, qi, qi_dry, &
+  subroutine wet_to_dry_cloud_ice_run(ncol, nz, pdel, pdeldry, qi, qi_dry, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -379,8 +389,14 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    qi_dry(:ncol, :nz) = generic_wet_to_dry_mass_mixing_ratio( &
-      pdel(:ncol, :nz), pdeldry(:ncol, :nz), qi(:ncol, :nz))
+    integer :: k, i
+
+    !$acc parallel loop collapse(2) copyin(pdel, pdeldry, qi) copy(qi_dry)
+    do k = 1, nz
+      do i = 1, ncol
+        qi_dry(i, k) = qi(i, k) * (pdel(i, k) / pdeldry(i, k))
+      end do
+    end do
 
     errmsg = ''
     errflg = 0
@@ -416,7 +432,7 @@ contains
 
   !> \section arg_table_wet_to_dry_snow_run Argument Table
   !! \htmlinclude wet_to_dry_snow_run.html
-  pure subroutine wet_to_dry_snow_run(ncol, nz, pdel, pdeldry, qs, qs_dry, &
+  subroutine wet_to_dry_snow_run(ncol, nz, pdel, pdeldry, qs, qs_dry, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -429,8 +445,14 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    qs_dry(:ncol, :nz) = generic_wet_to_dry_mass_mixing_ratio( &
-      pdel(:ncol, :nz), pdeldry(:ncol, :nz), qs(:ncol, :nz))
+    integer :: k, i
+
+    !$acc parallel loop collapse(2) copyin(pdel, pdeldry, qs) copy(qs_dry)
+    do k = 1, nz
+      do i = 1, ncol
+        qs_dry(i, k) = qs(i, k) * (pdel(i, k) / pdeldry(i, k))
+      end do
+    end do
 
     errmsg = ''
     errflg = 0
@@ -438,7 +460,7 @@ contains
 
   !> \section arg_table_wet_to_dry_graupel_run Argument Table
   !! \htmlinclude wet_to_dry_graupel_run.html
-  pure subroutine wet_to_dry_graupel_run(ncol, nz, pdel, pdeldry, qg, qg_dry, &
+  subroutine wet_to_dry_graupel_run(ncol, nz, pdel, pdeldry, qg, qg_dry, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -451,8 +473,14 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    qg_dry(:ncol, :nz) = generic_wet_to_dry_mass_mixing_ratio( &
-      pdel(:ncol, :nz), pdeldry(:ncol, :nz), qg(:ncol, :nz))
+    integer :: k, i
+
+    !$acc parallel loop collapse(2) copyin(pdel, pdeldry, qg) copy(qg_dry)
+    do k = 1, nz
+      do i = 1, ncol
+        qg_dry(i, k) = qg(i, k) * (pdel(i, k) / pdeldry(i, k))
+      end do
+    end do
 
     errmsg = ''
     errflg = 0
@@ -516,7 +544,7 @@ contains
 
   !> \section arg_table_dry_to_wet_cloud_ice_run Argument Table
   !! \htmlinclude dry_to_wet_cloud_ice_run.html
-  pure subroutine dry_to_wet_cloud_ice_run(ncol, nz, pdel, pdeldry, qi_dry, qi, &
+  subroutine dry_to_wet_cloud_ice_run(ncol, nz, pdel, pdeldry, qi_dry, qi, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -529,8 +557,14 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    qi(:ncol, :nz) = generic_dry_to_wet_mass_mixing_ratio( &
-      pdel(:ncol, :nz), pdeldry(:ncol, :nz), qi_dry(:ncol, :nz))
+    integer :: k, i
+
+    !$acc parallel loop collapse(2) copyin(pdel, pdeldry, qi_dry) copy(qi)
+    do k = 1, nz
+      do i = 1, ncol
+        qi(i, k) = qi_dry(i, k) * (pdeldry(i, k) / pdel(i, k))
+      end do
+    end do
 
     errmsg = ''
     errflg = 0
@@ -566,7 +600,7 @@ contains
 
   !> \section arg_table_dry_to_wet_snow_run Argument Table
   !! \htmlinclude dry_to_wet_snow_run.html
-  pure subroutine dry_to_wet_snow_run(ncol, nz, pdel, pdeldry, qs_dry, qs, &
+  subroutine dry_to_wet_snow_run(ncol, nz, pdel, pdeldry, qs_dry, qs, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -579,8 +613,14 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    qs(:ncol, :nz) = generic_dry_to_wet_mass_mixing_ratio( &
-      pdel(:ncol, :nz), pdeldry(:ncol, :nz), qs_dry(:ncol, :nz))
+    integer :: k, i
+
+    !$acc parallel loop collapse(2) copyin(pdel, pdeldry, qs_dry) copy(qs)
+    do k = 1, nz
+      do i = 1, ncol
+        qs(i, k) = qs_dry(i, k) * (pdeldry(i, k) / pdel(i, k))
+      end do
+    end do
 
     errmsg = ''
     errflg = 0
@@ -588,7 +628,7 @@ contains
 
   !> \section arg_table_dry_to_wet_graupel_run Argument Table
   !! \htmlinclude dry_to_wet_graupel_run.html
-  pure subroutine dry_to_wet_graupel_run(ncol, nz, pdel, pdeldry, qg_dry, qg, &
+  subroutine dry_to_wet_graupel_run(ncol, nz, pdel, pdeldry, qg_dry, qg, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -601,8 +641,14 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    qg(:ncol, :nz) = generic_dry_to_wet_mass_mixing_ratio( &
-      pdel(:ncol, :nz), pdeldry(:ncol, :nz), qg_dry(:ncol, :nz))
+    integer :: k, i
+
+    !$acc parallel loop collapse(2) copyin(pdel, pdeldry, qg_dry) copy(qg)
+    do k = 1, nz
+      do i = 1, ncol
+        qg(i, k) = qg_dry(i, k) * (pdeldry(i, k) / pdel(i, k))
+      end do
+    end do
 
     errmsg = ''
     errflg = 0
@@ -610,7 +656,7 @@ contains
 
   !> \section arg_table_wet_to_dry_cloud_liquid_water_number_concentration_run Argument Table
   !! \htmlinclude wet_to_dry_cloud_liquid_water_number_concentration_run.html
-  pure subroutine wet_to_dry_cloud_liquid_water_number_concentration_run(ncol, nz, pdel, pdeldry, nc, nc_dry, &
+  subroutine wet_to_dry_cloud_liquid_water_number_concentration_run(ncol, nz, pdel, pdeldry, nc, nc_dry, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -625,8 +671,14 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    nc_dry(:ncol, :nz) = generic_wet_to_dry_mass_number_concentration( &
-      pdel(:ncol, :nz), pdeldry(:ncol, :nz), nc(:ncol, :nz))
+    integer :: k, i
+
+    !$acc parallel loop collapse(2) copyin(pdel, pdeldry, nc) copy(nc_dry)
+    do k = 1, nz
+      do i = 1, ncol
+        nc_dry(i, k) = nc(i, k) * (pdel(i, k) / pdeldry(i, k))
+      end do
+    end do
 
     errmsg = ''
     errflg = 0
@@ -634,7 +686,7 @@ contains
 
   !> \section arg_table_wet_to_dry_cloud_ice_number_concentration_run Argument Table
   !! \htmlinclude wet_to_dry_cloud_ice_number_concentration_run.html
-  pure subroutine wet_to_dry_cloud_ice_number_concentration_run(ncol, nz, pdel, pdeldry, ni, ni_dry, &
+  subroutine wet_to_dry_cloud_ice_number_concentration_run(ncol, nz, pdel, pdeldry, ni, ni_dry, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -649,8 +701,14 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    ni_dry(:ncol, :nz) = generic_wet_to_dry_mass_number_concentration( &
-      pdel(:ncol, :nz), pdeldry(:ncol, :nz), ni(:ncol, :nz))
+    integer :: k, i
+
+    !$acc parallel loop collapse(2) copyin(pdel, pdeldry, ni) copy(ni_dry)
+    do k = 1, nz
+      do i = 1, ncol
+        ni_dry(i, k) = ni(i, k) * (pdel(i, k) / pdeldry(i, k))
+      end do
+    end do
 
     errmsg = ''
     errflg = 0
@@ -658,7 +716,7 @@ contains
 
   !> \section arg_table_wet_to_dry_rain_number_concentration_run Argument Table
   !! \htmlinclude wet_to_dry_rain_number_concentration_run.html
-  pure subroutine wet_to_dry_rain_number_concentration_run(ncol, nz, pdel, pdeldry, nr, nr_dry, &
+  subroutine wet_to_dry_rain_number_concentration_run(ncol, nz, pdel, pdeldry, nr, nr_dry, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -673,8 +731,14 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    nr_dry(:ncol, :nz) = generic_wet_to_dry_mass_number_concentration( &
-      pdel(:ncol, :nz), pdeldry(:ncol, :nz), nr(:ncol, :nz))
+    integer :: k, i
+
+    !$acc parallel loop collapse(2) copyin(pdel, pdeldry, nr) copy(nr_dry)
+    do k = 1, nz
+      do i = 1, ncol
+        nr_dry(i, k) = nr(i, k) * (pdel(i, k) / pdeldry(i, k))
+      end do
+    end do
 
     errmsg = ''
     errflg = 0
@@ -682,7 +746,7 @@ contains
 
   !> \section arg_table_wet_to_dry_snow_number_concentration_run Argument Table
   !! \htmlinclude wet_to_dry_snow_number_concentration_run.html
-  pure subroutine wet_to_dry_snow_number_concentration_run(ncol, nz, pdel, pdeldry, ns, ns_dry, &
+  subroutine wet_to_dry_snow_number_concentration_run(ncol, nz, pdel, pdeldry, ns, ns_dry, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -697,8 +761,14 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    ns_dry(:ncol, :nz) = generic_wet_to_dry_mass_number_concentration( &
-      pdel(:ncol, :nz), pdeldry(:ncol, :nz), ns(:ncol, :nz))
+    integer :: k, i
+
+    !$acc parallel loop collapse(2) copyin(pdel, pdeldry, ns) copy(ns_dry)
+    do k = 1, nz
+      do i = 1, ncol
+        ns_dry(i, k) = ns(i, k) * (pdel(i, k) / pdeldry(i, k))
+      end do
+    end do
 
     errmsg = ''
     errflg = 0
@@ -706,7 +776,7 @@ contains
 
   !> \section arg_table_wet_to_dry_graupel_number_concentration_run Argument Table
   !! \htmlinclude wet_to_dry_graupel_number_concentration_run.html
-  pure subroutine wet_to_dry_graupel_number_concentration_run(ncol, nz, pdel, pdeldry, ng, ng_dry, &
+  subroutine wet_to_dry_graupel_number_concentration_run(ncol, nz, pdel, pdeldry, ng, ng_dry, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -721,8 +791,14 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    ng_dry(:ncol, :nz) = generic_wet_to_dry_mass_number_concentration( &
-      pdel(:ncol, :nz), pdeldry(:ncol, :nz), ng(:ncol, :nz))
+    integer :: k, i
+
+    !$acc parallel loop collapse(2) copyin(pdel, pdeldry, ng) copy(ng_dry)
+    do k = 1, nz
+      do i = 1, ncol
+        ng_dry(i, k) = ng(i, k) * (pdel(i, k) / pdeldry(i, k))
+      end do
+    end do
 
     errmsg = ''
     errflg = 0
@@ -730,7 +806,7 @@ contains
 
   !> \section arg_table_dry_to_wet_cloud_liquid_water_number_concentration_run Argument Table
   !! \htmlinclude dry_to_wet_cloud_liquid_water_number_concentration_run.html
-  pure subroutine dry_to_wet_cloud_liquid_water_number_concentration_run(ncol, nz, pdel, pdeldry, nc_dry, nc, &
+  subroutine dry_to_wet_cloud_liquid_water_number_concentration_run(ncol, nz, pdel, pdeldry, nc_dry, nc, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -745,8 +821,14 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    nc(:ncol, :nz) = generic_dry_to_wet_mass_number_concentration( &
-      pdel(:ncol, :nz), pdeldry(:ncol, :nz), nc_dry(:ncol, :nz))
+    integer :: k, i
+
+    !$acc parallel loop collapse(2) copyin(pdel, pdeldry, nc_dry) copy(nc)
+    do k = 1, nz
+      do i = 1, ncol
+        nc(i, k) = nc_dry(i, k) * (pdeldry(i, k) / pdel(i, k))
+      end do
+    end do
 
     errmsg = ''
     errflg = 0
@@ -754,7 +836,7 @@ contains
 
   !> \section arg_table_dry_to_wet_cloud_ice_number_concentration_run Argument Table
   !! \htmlinclude dry_to_wet_cloud_ice_number_concentration_run.html
-  pure subroutine dry_to_wet_cloud_ice_number_concentration_run(ncol, nz, pdel, pdeldry, ni_dry, ni, &
+  subroutine dry_to_wet_cloud_ice_number_concentration_run(ncol, nz, pdel, pdeldry, ni_dry, ni, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -769,8 +851,14 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    ni(:ncol, :nz) = generic_dry_to_wet_mass_number_concentration( &
-      pdel(:ncol, :nz), pdeldry(:ncol, :nz), ni_dry(:ncol, :nz))
+    integer :: k, i
+
+    !$acc parallel loop collapse(2) copyin(pdel, pdeldry, ni_dry) copy(ni)
+    do k = 1, nz
+      do i = 1, ncol
+        ni(i, k) = ni_dry(i, k) * (pdeldry(i, k) / pdel(i, k))
+      end do
+    end do
 
     errmsg = ''
     errflg = 0
@@ -778,7 +866,7 @@ contains
 
   !> \section arg_table_dry_to_wet_rain_number_concentration_run Argument Table
   !! \htmlinclude dry_to_wet_rain_number_concentration_run.html
-  pure subroutine dry_to_wet_rain_number_concentration_run(ncol, nz, pdel, pdeldry, nr_dry, nr, &
+  subroutine dry_to_wet_rain_number_concentration_run(ncol, nz, pdel, pdeldry, nr_dry, nr, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -793,8 +881,14 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    nr(:ncol, :nz) = generic_dry_to_wet_mass_number_concentration( &
-      pdel(:ncol, :nz), pdeldry(:ncol, :nz), nr_dry(:ncol, :nz))
+    integer :: k, i
+
+    !$acc parallel loop collapse(2) copyin(pdel, pdeldry, nr_dry) copy(nr)
+    do k = 1, nz
+      do i = 1, ncol
+        nr(i, k) = nr_dry(i, k) * (pdeldry(i, k) / pdel(i, k))
+      end do
+    end do
 
     errmsg = ''
     errflg = 0
@@ -802,7 +896,7 @@ contains
 
   !> \section arg_table_dry_to_wet_snow_number_concentration_run Argument Table
   !! \htmlinclude dry_to_wet_snow_number_concentration_run.html
-  pure subroutine dry_to_wet_snow_number_concentration_run(ncol, nz, pdel, pdeldry, ns_dry, ns, &
+  subroutine dry_to_wet_snow_number_concentration_run(ncol, nz, pdel, pdeldry, ns_dry, ns, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -817,8 +911,14 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    ns(:ncol, :nz) = generic_dry_to_wet_mass_number_concentration( &
-      pdel(:ncol, :nz), pdeldry(:ncol, :nz), ns_dry(:ncol, :nz))
+    integer :: k, i
+
+    !$acc parallel loop collapse(2) copyin(pdel, pdeldry, ns_dry) copy(ns)
+    do k = 1, nz
+      do i = 1, ncol
+        ns(i, k) = ns_dry(i, k) * (pdeldry(i, k) / pdel(i, k))
+      end do
+    end do
 
     errmsg = ''
     errflg = 0
@@ -826,7 +926,7 @@ contains
 
   !> \section arg_table_dry_to_wet_graupel_number_concentration_run Argument Table
   !! \htmlinclude dry_to_wet_graupel_number_concentration_run.html
-  pure subroutine dry_to_wet_graupel_number_concentration_run(ncol, nz, pdel, pdeldry, ng_dry, ng, &
+  subroutine dry_to_wet_graupel_number_concentration_run(ncol, nz, pdel, pdeldry, ng_dry, ng, &
       errmsg, errflg)
     use ccpp_kinds, only: kind_phys
 
@@ -841,8 +941,14 @@ contains
     character(len=*), intent(out) :: errmsg
     integer,          intent(out) :: errflg
 
-    ng(:ncol, :nz) = generic_dry_to_wet_mass_number_concentration( &
-      pdel(:ncol, :nz), pdeldry(:ncol, :nz), ng_dry(:ncol, :nz))
+    integer :: k, i
+
+    !$acc parallel loop collapse(2) copyin(pdel, pdeldry, ng_dry) copy(ng)
+    do k = 1, nz
+      do i = 1, ncol
+        ng(i, k) = ng_dry(i, k) * (pdeldry(i, k) / pdel(i, k))
+      end do
+    end do
 
     errmsg = ''
     errflg = 0
