@@ -14,6 +14,7 @@ implicit none
 private
 save
 
+public :: rrtmgp_sw_cloud_optics_init
 public :: rrtmgp_sw_cloud_optics_run
 
 ! Mapping from RRTMG shortwave bands to RRTMGP.  Currently needed to continue using
@@ -24,6 +25,48 @@ integer, parameter, dimension(14) :: rrtmg_to_rrtmgp_swbands = &
 
 !==================================================================================================
 contains
+
+!> \section arg_table_rrtmgp_sw_cloud_optics_init Argument Table
+!! \htmlinclude rrtmgp_sw_cloud_optics_init.html
+subroutine rrtmgp_sw_cloud_optics_init(cld_tau, snow_tau, grau_tau, c_cld_tau, c_cld_tau_w, &
+      c_cld_tau_w_g, tot_cld_vistau, tot_icld_vistau, liq_icld_vistau, ice_icld_vistau, &
+      snow_icld_vistau, grau_icld_vistau, errmsg, errflg)
+   use ccpp_kinds, only: kind_phys
+   ! Outputs the run phase leaves unchanged on timesteps without radiation: they are inout
+   ! there, so they keep the last radiation step's values. This init phase gives them
+   ! their first (never used) values; the first timestep always does radiation.
+   real(kind_phys), intent(out) :: cld_tau(:,:,:)
+   real(kind_phys), intent(out) :: snow_tau(:,:,:)
+   real(kind_phys), intent(out) :: grau_tau(:,:,:)
+   real(kind_phys), intent(out) :: c_cld_tau(:,:,:)
+   real(kind_phys), intent(out) :: c_cld_tau_w(:,:,:)
+   real(kind_phys), intent(out) :: c_cld_tau_w_g(:,:,:)
+   real(kind_phys), intent(out) :: tot_cld_vistau(:,:)
+   real(kind_phys), intent(out) :: tot_icld_vistau(:,:)
+   real(kind_phys), intent(out) :: liq_icld_vistau(:,:)
+   real(kind_phys), intent(out) :: ice_icld_vistau(:,:)
+   real(kind_phys), intent(out) :: snow_icld_vistau(:,:)
+   real(kind_phys), intent(out) :: grau_icld_vistau(:,:)
+   character(len=*), intent(out) :: errmsg
+   integer, intent(out) :: errflg
+
+   cld_tau = 0.0_kind_phys
+   snow_tau = 0.0_kind_phys
+   grau_tau = 0.0_kind_phys
+   c_cld_tau = 0.0_kind_phys
+   c_cld_tau_w = 0.0_kind_phys
+   c_cld_tau_w_g = 0.0_kind_phys
+   tot_cld_vistau = 0.0_kind_phys
+   tot_icld_vistau = 0.0_kind_phys
+   liq_icld_vistau = 0.0_kind_phys
+   ice_icld_vistau = 0.0_kind_phys
+   snow_icld_vistau = 0.0_kind_phys
+   grau_icld_vistau = 0.0_kind_phys
+
+   errmsg = ''
+   errflg = 0
+end subroutine rrtmgp_sw_cloud_optics_init
+
 !==================================================================================================
 
 !> \section arg_table_rrtmgp_sw_cloud_optics_run Argument Table
@@ -82,20 +125,20 @@ subroutine rrtmgp_sw_cloud_optics_run(dosw, ncol, pver, ktopcam, ktoprad,  nswgp
    real(kind_phys), intent(in) :: cldfprime(:,:)     ! Combined cloud fraction [fraction]
 
    class(ty_gas_optics_rrtmgp_ccpp), intent(in)  :: kdist_sw             ! shortwave gas optics object
-   real(kind_phys),                  intent(out) :: cld_tau(:,:,:)       ! liquid + ice optical depth
-   real(kind_phys),                  intent(out) :: snow_tau(:,:,:)      ! snow optical depth
-   real(kind_phys),                  intent(out) :: grau_tau(:,:,:)      ! graupel optical depth
-   real(kind_phys),                  intent(out) :: c_cld_tau(:,:,:)     ! combined cloud extinction optical depth
-   real(kind_phys),                  intent(out) :: c_cld_tau_w  (:,:,:) ! combined cloud single scattering albedo * tau
-   real(kind_phys),                  intent(out) :: c_cld_tau_w_g(:,:,:) ! combined cloud asymmetry parameter * w * tau
+   real(kind_phys),                  intent(inout) :: cld_tau(:,:,:)       ! liquid + ice optical depth
+   real(kind_phys),                  intent(inout) :: snow_tau(:,:,:)      ! snow optical depth
+   real(kind_phys),                  intent(inout) :: grau_tau(:,:,:)      ! graupel optical depth
+   real(kind_phys),                  intent(inout) :: c_cld_tau(:,:,:)     ! combined cloud extinction optical depth
+   real(kind_phys),                  intent(inout) :: c_cld_tau_w  (:,:,:) ! combined cloud single scattering albedo * tau
+   real(kind_phys),                  intent(inout) :: c_cld_tau_w_g(:,:,:) ! combined cloud asymmetry parameter * w * tau
 
    ! Diagnostic outputs
-   real(kind_phys), intent(out) :: tot_cld_vistau(:,:)   ! gbx total cloud optical depth
-   real(kind_phys), intent(out) :: tot_icld_vistau(:,:)  ! in-cld total cloud optical depth
-   real(kind_phys), intent(out) :: liq_icld_vistau(:,:)  ! in-cld liq cloud optical depth
-   real(kind_phys), intent(out) :: ice_icld_vistau(:,:)  ! in-cld ice cloud optical depth
-   real(kind_phys), intent(out) :: snow_icld_vistau(:,:) ! snow in-cloud visible sw optical depth
-   real(kind_phys), intent(out) :: grau_icld_vistau(:,:) ! Graupel in-cloud visible sw optical depth
+   real(kind_phys), intent(inout) :: tot_cld_vistau(:,:)   ! gbx total cloud optical depth
+   real(kind_phys), intent(inout) :: tot_icld_vistau(:,:)  ! in-cld total cloud optical depth
+   real(kind_phys), intent(inout) :: liq_icld_vistau(:,:)  ! in-cld liq cloud optical depth
+   real(kind_phys), intent(inout) :: ice_icld_vistau(:,:)  ! in-cld ice cloud optical depth
+   real(kind_phys), intent(inout) :: snow_icld_vistau(:,:) ! snow in-cloud visible sw optical depth
+   real(kind_phys), intent(inout) :: grau_icld_vistau(:,:) ! Graupel in-cloud visible sw optical depth
 
    ! Error variables
    character(len=*),   intent(out) :: errmsg

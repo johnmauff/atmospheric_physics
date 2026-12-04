@@ -10,9 +10,35 @@ module rrtmgp_lw_cloud_optics
 
   implicit none
   private
+  public :: rrtmgp_lw_cloud_optics_init
   public :: rrtmgp_lw_cloud_optics_run
 
 contains
+
+
+  !> \section arg_table_rrtmgp_lw_cloud_optics_init Argument Table
+  !! \htmlinclude rrtmgp_lw_cloud_optics_init.html
+  subroutine rrtmgp_lw_cloud_optics_init(cld_lw_abs, snow_lw_abs, grau_lw_abs, c_cld_lw_abs, &
+      errmsg, errflg)
+    use ccpp_kinds, only: kind_phys
+    ! Outputs the run phase leaves unchanged on timesteps without radiation: they are inout
+    ! there, so they keep the last radiation step's values. This init phase gives them
+    ! their first (never used) values; the first timestep always does radiation.
+    real(kind_phys), intent(out) :: cld_lw_abs(:,:,:)
+    real(kind_phys), intent(out) :: snow_lw_abs(:,:,:)
+    real(kind_phys), intent(out) :: grau_lw_abs(:,:,:)
+    real(kind_phys), intent(out) :: c_cld_lw_abs(:,:,:)
+    character(len=*), intent(out) :: errmsg
+    integer, intent(out) :: errflg
+
+    cld_lw_abs = 0.0_kind_phys
+    snow_lw_abs = 0.0_kind_phys
+    grau_lw_abs = 0.0_kind_phys
+    c_cld_lw_abs = 0.0_kind_phys
+
+    errmsg = ''
+    errflg = 0
+  end subroutine rrtmgp_lw_cloud_optics_init
 
   ! SUBROUTINE rrtmgp_lw_cloud_optics_run()
   ! ######################################################################################
@@ -62,10 +88,10 @@ contains
 
     ! Outputs
     type(ty_optical_props_1scl_ccpp),  intent(out) :: cloud_lw        ! Longwave cloud optics object
-    real(kind_phys), dimension(:,:,:), intent(out) :: cld_lw_abs      ! Cloud absorption optics depth (LW)
-    real(kind_phys), dimension(:,:,:), intent(out) :: snow_lw_abs     ! Snow absorption optics depth (LW)
-    real(kind_phys), dimension(:,:,:), intent(out) :: grau_lw_abs     ! Graupel absorption optics depth (LW)
-    real(kind_phys), dimension(:,:,:), intent(out) :: c_cld_lw_abs
+    real(kind_phys), dimension(:,:,:), intent(inout) :: cld_lw_abs      ! Cloud absorption optics depth (LW)
+    real(kind_phys), dimension(:,:,:), intent(inout) :: snow_lw_abs     ! Snow absorption optics depth (LW)
+    real(kind_phys), dimension(:,:,:), intent(inout) :: grau_lw_abs     ! Graupel absorption optics depth (LW)
+    real(kind_phys), dimension(:,:,:), intent(inout) :: c_cld_lw_abs
     character(len=*),                  intent(out) :: errmsg
     integer,                           intent(out) :: errflg
 

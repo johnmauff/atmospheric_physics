@@ -11,6 +11,48 @@
   # END IF
 
 [ccpp-arg-table]
+  name  = rrtmgp_lw_cloud_optics_init
+  type  = scheme
+[ cld_lw_abs ]
+  standard_name = in_cloud_longwave_liquid_plus_ice_optical_depth
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (number_of_bands_for_longwave_radiation,horizontal_dimension,vertical_layer_dimension)
+  intent = out
+[ snow_lw_abs ]
+  standard_name = in_cloud_longwave_snow_optical_depth
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (number_of_bands_for_longwave_radiation,horizontal_dimension,vertical_layer_dimension)
+  intent = out
+[ grau_lw_abs ]
+  standard_name = in_cloud_longwave_graupel_optical_depth
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (number_of_bands_for_longwave_radiation,horizontal_dimension,vertical_layer_dimension)
+  intent = out
+[ c_cld_lw_abs ]
+  standard_name = combined_longwave_cloud_absorption_optical_depth
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (number_of_bands_for_longwave_radiation,horizontal_dimension,vertical_layer_dimension)
+  intent = out
+[ errmsg ]
+  standard_name = ccpp_error_message
+  long_name = Error message for error handling in CCPP
+  units = none
+  type = character | kind = len=*
+  dimensions = ()
+  intent = out
+[ errflg ]
+  standard_name = ccpp_error_code
+  long_name = Error flag for error handling in CCPP
+  units = 1
+  type = integer
+  dimensions = ()
+  intent = out
+
+[ccpp-arg-table]
   name  = rrtmgp_lw_cloud_optics_run
   type  = scheme
 [ dolw ]
@@ -168,25 +210,25 @@
   units = 1
   type = real | kind = kind_phys
   dimensions = (number_of_bands_for_longwave_radiation,horizontal_loop_extent,vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ snow_lw_abs ]
   standard_name = in_cloud_longwave_snow_optical_depth
   units = 1
   type = real | kind = kind_phys
   dimensions = (number_of_bands_for_longwave_radiation,horizontal_loop_extent,vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ grau_lw_abs ]
   standard_name = in_cloud_longwave_graupel_optical_depth
   units = 1
   type = real | kind = kind_phys
   dimensions = (number_of_bands_for_longwave_radiation,horizontal_loop_extent,vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ c_cld_lw_abs ]
   standard_name = combined_longwave_cloud_absorption_optical_depth
   units = 1
   type = real | kind = kind_phys
   dimensions = (number_of_bands_for_longwave_radiation,horizontal_loop_extent,vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ errmsg ]
   standard_name = ccpp_error_message
   long_name = Error message for error handling in CCPP

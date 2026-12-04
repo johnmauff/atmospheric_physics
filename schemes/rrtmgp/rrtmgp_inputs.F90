@@ -2,9 +2,32 @@ module rrtmgp_inputs
  implicit none
  private
 
+ public :: rrtmgp_inputs_init
  public :: rrtmgp_inputs_run
 
  contains
+
+!> \section arg_table_rrtmgp_inputs_init Argument Table
+!! \htmlinclude rrtmgp_inputs_init.html
+subroutine rrtmgp_inputs_init(emis_sfc, cldfprime, t_sfc, errmsg, errflg)
+   use ccpp_kinds, only: kind_phys
+   ! Outputs the run phase leaves unchanged on timesteps without radiation: they are inout
+   ! there, so they keep the last radiation step's values. This init phase gives them
+   ! their first (never used) values; the first timestep always does radiation.
+   real(kind_phys), intent(out) :: emis_sfc(:,:)
+   real(kind_phys), intent(out) :: cldfprime(:,:)
+   real(kind_phys), intent(out) :: t_sfc(:)
+   character(len=*), intent(out) :: errmsg
+   integer, intent(out) :: errflg
+
+   emis_sfc = 0.0_kind_phys
+   cldfprime = 0.0_kind_phys
+   t_sfc = 0.0_kind_phys
+
+   errmsg = ''
+   errflg = 0
+end subroutine rrtmgp_inputs_init
+
 
 !> \section arg_table_rrtmgp_inputs_run Argument Table
 !! \htmlinclude rrtmgp_inputs_run.html
@@ -67,12 +90,12 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
      real(kind_phys), dimension(:,:),      intent(out) :: t_day                ! Air temperature of daylight columns (K)
      real(kind_phys), dimension(:,:),      intent(out) :: pint_day             ! Interface pressure of daylight columns (Pa)
      real(kind_phys), dimension(:,:),      intent(out) :: pmid_day             ! Midpoint pressure of daylight columns (Pa)
-     real(kind_phys), dimension(:,:),      intent(out) :: emis_sfc             ! Surface emissivity (fraction)
+     real(kind_phys), dimension(:,:),      intent(inout) :: emis_sfc             ! Surface emissivity (fraction)
      real(kind_phys), dimension(:,:),      intent(out) :: alb_dir              ! Surface albedo due to UV and VIS direct (fraction)
      real(kind_phys), dimension(:,:),      intent(out) :: alb_dif              ! Surface albedo due to IR diffused (fraction)
-     real(kind_phys), dimension(:,:),      intent(out) :: cldfprime            ! modified cloud fraciton
+     real(kind_phys), dimension(:,:),      intent(inout) :: cldfprime            ! modified cloud fraciton
 
-     real(kind_phys), dimension(:),        intent(out) :: t_sfc                ! Surface temperature (K)
+     real(kind_phys), dimension(:),        intent(inout) :: t_sfc                ! Surface temperature (K)
      real(kind_phys), dimension(:),        intent(out) :: coszrs_day           ! Cosine of solar zenith angle for daylight columns (radians)
      type(ty_gas_concs_ccpp),              intent(out) :: gas_concs_lw         ! Gas concentrations object for longwave radiation
      type(ty_optical_props_1scl_ccpp),     intent(out) :: atm_optics_lw        ! Atmosphere optical properties object for longwave radiation

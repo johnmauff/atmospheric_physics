@@ -5,6 +5,94 @@
   dependencies = ../../phys_utils/atmos_phys_interp_utils.F90
 
 [ccpp-arg-table]
+  name  = rrtmgp_sw_cloud_optics_init
+  type  = scheme
+[ cld_tau ]
+  standard_name = liquid_plus_ice_optical_depth
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (number_of_bands_for_shortwave_radiation,horizontal_dimension,vertical_layer_dimension)
+  intent = out
+[ snow_tau ]
+  standard_name = snow_optical_depth
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (number_of_bands_for_shortwave_radiation,horizontal_dimension,vertical_layer_dimension)
+  intent = out
+[ grau_tau ]
+  standard_name = graupel_optical_depth
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (number_of_bands_for_shortwave_radiation,horizontal_dimension,vertical_layer_dimension)
+  intent = out
+[ c_cld_tau ]
+  standard_name = combined_shortwave_cloud_extinction_optical_depth
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (number_of_bands_for_shortwave_radiation,horizontal_dimension,vertical_layer_dimension)
+  intent = out
+[ c_cld_tau_w ]
+  standard_name = combined_shortwave_cloud_single_scattering_albedo_multiplied_by_optical_depth
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (number_of_bands_for_shortwave_radiation,horizontal_dimension,vertical_layer_dimension)
+  intent = out
+[ c_cld_tau_w_g ]
+  standard_name = combined_shortwave_cloud_asymmetry_parameter_multiplied_by_single_scattering_albedo_multiplied_by_optical_depth
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (number_of_bands_for_shortwave_radiation,horizontal_dimension,vertical_layer_dimension)
+  intent = out
+[ tot_cld_vistau ]
+  standard_name = total_cloud_optical_depth_for_visible_band_multiplied_by_cloud_fraction
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (horizontal_dimension,vertical_layer_dimension)
+  intent = out
+[ tot_icld_vistau ]
+  standard_name = total_cloud_optical_depth_for_visible_band
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (horizontal_dimension,vertical_layer_dimension)
+  intent = out
+[ liq_icld_vistau ]
+  standard_name = cloud_liquid_optical_depth_for_visible_band
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (horizontal_dimension,vertical_layer_dimension)
+  intent = out
+[ ice_icld_vistau ]
+  standard_name = cloud_ice_optical_depth_for_visible_band
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (horizontal_dimension,vertical_layer_dimension)
+  intent = out
+[ snow_icld_vistau ]
+  standard_name = snow_optical_depth_for_visible_band
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (horizontal_dimension,vertical_layer_dimension)
+  intent = out
+[ grau_icld_vistau ]
+  standard_name = graupel_optical_depth_for_visible_band
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (horizontal_dimension,vertical_layer_dimension)
+  intent = out
+[ errmsg ]
+  standard_name = ccpp_error_message
+  units = none
+  type = character | kind = len=*
+  dimensions = ()
+  intent = out
+[ errflg ]
+  standard_name = ccpp_error_code
+  units = 1
+  type = integer
+  dimensions = ()
+  intent = out
+
+[ccpp-arg-table]
   name  = rrtmgp_sw_cloud_optics_run
   type  = scheme
 [ dosw ]
@@ -210,73 +298,73 @@
   units = 1
   type = real | kind = kind_phys
   dimensions = (number_of_bands_for_shortwave_radiation,horizontal_loop_extent,vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ grau_tau ]
   standard_name = graupel_optical_depth
   units = 1
   type = real | kind = kind_phys
   dimensions = (number_of_bands_for_shortwave_radiation,horizontal_loop_extent,vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ snow_tau ]
   standard_name = snow_optical_depth
   units = 1
   type = real | kind = kind_phys
   dimensions = (number_of_bands_for_shortwave_radiation,horizontal_loop_extent,vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ c_cld_tau ]
   standard_name = combined_shortwave_cloud_extinction_optical_depth
   units = 1
   type = real | kind = kind_phys
   dimensions = (number_of_bands_for_shortwave_radiation,horizontal_loop_extent,vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ c_cld_tau_w ]
   standard_name = combined_shortwave_cloud_single_scattering_albedo_multiplied_by_optical_depth
   units = 1
   type = real | kind = kind_phys
   dimensions = (number_of_bands_for_shortwave_radiation,horizontal_loop_extent,vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ c_cld_tau_w_g ]
   standard_name = combined_shortwave_cloud_asymmetry_parameter_multiplied_by_single_scattering_albedo_multiplied_by_optical_depth
   units = 1
   type = real | kind = kind_phys
   dimensions = (number_of_bands_for_shortwave_radiation,horizontal_loop_extent,vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ tot_cld_vistau ]
   standard_name = total_cloud_optical_depth_for_visible_band_multiplied_by_cloud_fraction
   units = 1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent,vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ tot_icld_vistau ]
   standard_name = total_cloud_optical_depth_for_visible_band
   units = 1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent,vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ liq_icld_vistau ]
   standard_name = cloud_liquid_optical_depth_for_visible_band
   units = 1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent,vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ ice_icld_vistau ]
   standard_name = cloud_ice_optical_depth_for_visible_band
   units = 1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent,vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ snow_icld_vistau ]
   standard_name = snow_optical_depth_for_visible_band
   units = 1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent,vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ grau_icld_vistau ]
   standard_name = graupel_optical_depth_for_visible_band
   units = 1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent,vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ errmsg ]
   standard_name = ccpp_error_message
   units = none

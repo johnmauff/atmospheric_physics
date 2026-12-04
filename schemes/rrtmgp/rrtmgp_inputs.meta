@@ -3,6 +3,42 @@
   type = scheme
 
 [ccpp-arg-table]
+  name  = rrtmgp_inputs_init
+  type  = scheme
+[ emis_sfc ]
+  standard_name = longwave_emissivity_at_surface
+  units = fraction
+  type = real | kind = kind_phys
+  dimensions = (number_of_bands_for_longwave_radiation,horizontal_dimension)
+  intent = out
+[ cldfprime ]
+  standard_name = modified_cloud_area_fraction_for_RRTMGP
+  units = fraction
+  type = real | kind = kind_phys
+  dimensions = (horizontal_dimension, vertical_layer_dimension)
+  intent = out
+[ t_sfc ]
+  standard_name = ground_temperature_at_surface_for_radiation
+  units = K
+  type = real | kind = kind_phys
+  dimensions = (horizontal_dimension)
+  intent = out
+[ errmsg ]
+  standard_name = ccpp_error_message
+  long_name = Error message for error handling in CCPP
+  units = none
+  type = character | kind = len=*
+  dimensions = ()
+  intent = out
+[ errflg ]
+  standard_name = ccpp_error_code
+  long_name = Error flag for error handling in CCPP
+  units = 1
+  type = integer
+  dimensions = ()
+  intent = out
+
+[ccpp-arg-table]
   name  = rrtmgp_inputs_run
   type  = scheme
 [ dosw ]
@@ -208,19 +244,19 @@
   units = fraction
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
-  intent = out
+  intent = inout
 [ t_sfc ]
   standard_name = ground_temperature_at_surface_for_radiation
   units = K
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
-  intent = out
+  intent = inout
 [ emis_sfc ]
   standard_name = longwave_emissivity_at_surface
   units = fraction
   type = real | kind = kind_phys
   dimensions = (number_of_bands_for_longwave_radiation,horizontal_loop_extent)
-  intent = out
+  intent = inout
 [ t_rad ]
   standard_name = air_temperature_for_RRTMGP
   units = K
