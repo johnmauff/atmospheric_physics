@@ -190,7 +190,7 @@
   units = m s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
-  intent = out
+  intent = inout
 [ zol ]
   standard_name = ratio_of_height_at_surface_adjacent_layer_to_monin_obukhov_length
   units = 1
@@ -202,7 +202,7 @@
   units = K
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
-  intent = out
+  intent = inout
 [ regime ]
   standard_name = control_for_pbl_stability_regime
   units = 1
@@ -256,7 +256,7 @@
   units = kg kg-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
-  intent = out
+  intent = inout
 [ gz1oz0 ]
   standard_name = ln_ratio_of_height_at_surface_adjacent_layer_to_surface_roughness_length
   units = 1

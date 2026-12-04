@@ -32,12 +32,15 @@ contains
         real(kind_phys), intent(out) :: u1d(:), v1d(:), t1d(:), qv1d(:), p1d(:), dz8w1d(:), rho1d(:), &
                                         u1d2(:), v1d2(:), dz2w1d(:), &
                                         chs(:), chs2(:), cqs2(:), cpm(:), rmol(:), &
-                                        znt(:), ust(:), zol(:), mol(:), regime(:), psim(:), &
+                                        znt(:), zol(:), regime(:), psim(:), &
                                         psih(:), qfx(:), &
-                                        flhc(:), flqc(:), snowh(:), qgh(:), qsfc(:), &
+                                        flhc(:), flqc(:), snowh(:), qgh(:), &
                                         gz1oz0(:), wspd(:), br(:), &
                                         qcg(:), &
                                         rstoch1d(:)
+        ! Surface-layer state carried from the previous step's sf_mynn_compat_run; only the
+        ! first step sets a first guess here, so they are inout, not out.
+        real(kind_phys), intent(inout) :: ust(:), mol(:), qsfc(:)
         character(*), intent(out) :: errmsg
         integer, intent(out) :: errflg
 
