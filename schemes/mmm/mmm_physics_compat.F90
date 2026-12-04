@@ -103,14 +103,47 @@ contains
     !> \section arg_table_mmm_physics_accumulate_tendencies_init Argument Table
     !! \htmlinclude mmm_physics_accumulate_tendencies_init.html
     subroutine mmm_physics_accumulate_tendencies_init( &
-            index_o3, &
+            index_o3, index_nwfa, index_nifa, index_nbca, index_volg, &
             errmsg, errflg)
         use ccpp_constituent_prop_mod, only: int_unassigned
         use ccpp_scheme_utils, only: ccpp_constituent_index
 
         integer, intent(out) :: index_o3
+        integer, intent(out) :: index_nwfa, index_nifa, index_nbca, index_volg
         character(*), intent(out) :: errmsg
         integer, intent(out) :: errflg
+
+        ! The aerosol number concentrations and the graupel volume are constituents. They are updated through
+        ! `constituents` by index, like O3, not as separate arguments: the host passes those as slices of
+        ! `constituents`, so separate arguments would alias the `constituents` argument while both are updated.
+        call ccpp_constituent_index('mass_number_concentration_of_hygroscopic_aerosols_in_dry_air', index_nwfa, errflg, errmsg)
+        if (errflg /= 0) return
+        if (index_nwfa == int_unassigned) then
+            errmsg = 'mmm_physics_accumulate_tendencies_init: Failed to find required constituent "mass_number_concentration_of_hygroscopic_aerosols_in_dry_air"'
+            errflg = 1
+            return
+        end if
+        call ccpp_constituent_index('mass_number_concentration_of_nonhygroscopic_ice_nucleating_aerosols_in_dry_air', index_nifa, errflg, errmsg)
+        if (errflg /= 0) return
+        if (index_nifa == int_unassigned) then
+            errmsg = 'mmm_physics_accumulate_tendencies_init: Failed to find required constituent "mass_number_concentration_of_nonhygroscopic_ice_nucleating_aerosols_in_dry_air"'
+            errflg = 1
+            return
+        end if
+        call ccpp_constituent_index('mass_number_concentration_of_hydrophobic_black_carbon_in_dry_air', index_nbca, errflg, errmsg)
+        if (errflg /= 0) return
+        if (index_nbca == int_unassigned) then
+            errmsg = 'mmm_physics_accumulate_tendencies_init: Failed to find required constituent "mass_number_concentration_of_hydrophobic_black_carbon_in_dry_air"'
+            errflg = 1
+            return
+        end if
+        call ccpp_constituent_index('graupel_volume_in_dry_air', index_volg, errflg, errmsg)
+        if (errflg /= 0) return
+        if (index_volg == int_unassigned) then
+            errmsg = 'mmm_physics_accumulate_tendencies_init: Failed to find required constituent "graupel_volume_in_dry_air"'
+            errflg = 1
+            return
+        end if
 
         ! O3 is a run-time constituent registered by a chemistry scheme. Whether it is advected or not is also determined at
         ! run-time. Therefore, it cannot be requested as a procedure argument because the CCPP framework does not know about
@@ -224,13 +257,12 @@ contains
     !> \section arg_table_mmm_physics_accumulate_tendencies_run Argument Table
     !! \htmlinclude mmm_physics_accumulate_tendencies_run.html
     pure subroutine mmm_physics_accumulate_tendencies_run( &
-            index_o3, &
+            index_o3, index_nwfa, index_nifa, index_nbca, index_volg, &
             dt, exner, &
             dudt, dvdt, dtdt, &
             theta, qv, qc, qr, qi, qs, qg, &
             constituents, &
-            nc, nr, ni, ng, nwfa, nifa, nbca, &
-            volg, &
+            nc, nr, ni, ng, &
             rublten, rucuten, rvblten, rvcuten, &
             rthblten, rthcuten, rthmpten, rthratenlw, rthratensw, &
             rqvblten, rqvcuten, rqvmpten, &
@@ -245,12 +277,12 @@ contains
         use ccpp_kinds, only: kind_phys
 
         integer, intent(in) :: index_o3
+        integer, intent(in) :: index_nwfa, index_nifa, index_nbca, index_volg
         real(kind_phys), intent(in) :: dt, exner(:, :)
         real(kind_phys), intent(inout) :: dudt(:, :), dvdt(:, :), dtdt(:, :), &
                                           theta(:, :), qv(:, :), qc(:, :), qr(:, :), qi(:, :), qs(:, :), qg(:, :), &
                                           constituents(:, :, :), &
-                                          nc(:, :), nr(:, :), ni(:, :), ng(:, :), nwfa(:, :), nifa(:, :), nbca(:, :), &
-                                          volg(:, :), &
+                                          nc(:, :), nr(:, :), ni(:, :), ng(:, :), &
                                           rublten(:, :), rucuten(:, :), rvblten(:, :), rvcuten(:, :), &
                                           rthblten(:, :), rthcuten(:, :), rthmpten(:, :), rthratenlw(:, :), rthratensw(:, :), &
                                           rqvblten(:, :), rqvcuten(:, :), rqvmpten(:, :), &
@@ -286,11 +318,11 @@ contains
         nr(:, :) = nr(:, :) + rnrmpten(:, :) * dt
         ni(:, :) = ni(:, :) + (rniblten(:, :) + rnimpten(:, :)) * dt
         ng(:, :) = ng(:, :) + rngmpten(:, :) * dt
-        nwfa(:, :) = nwfa(:, :) + (rnwfablten(:, :) + rnwfampten(:, :)) * dt
-        nifa(:, :) = nifa(:, :) + (rnifablten(:, :) + rnifampten(:, :)) * dt
-        nbca(:, :) = nbca(:, :) + rnbcablten(:, :) * dt
+        constituents(:, :, index_nwfa) = constituents(:, :, index_nwfa) + (rnwfablten(:, :) + rnwfampten(:, :)) * dt
+        constituents(:, :, index_nifa) = constituents(:, :, index_nifa) + (rnifablten(:, :) + rnifampten(:, :)) * dt
+        constituents(:, :, index_nbca) = constituents(:, :, index_nbca) + rnbcablten(:, :) * dt
 
-        volg(:, :) = volg(:, :) + rvolgmpten(:, :) * dt
+        constituents(:, :, index_volg) = constituents(:, :, index_volg) + rvolgmpten(:, :) * dt
 
         ! After accumulating, zero out the tendencies collected from MMM physics schemes to make this subroutine idempotent,
         ! preventing repeated application of the same tendencies.
