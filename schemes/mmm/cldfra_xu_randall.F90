@@ -11,7 +11,7 @@ contains
     !>
     !> \section arg_table_cldfra_xu_randall_run Argument Table
     !! \htmlinclude cldfra_xu_randall_run.html
-    pure subroutine cldfra_xu_randall_run( &
+    subroutine cldfra_xu_randall_run( &
             ncol, pver, epsilon, svpt0, &
             pres, temp, qv, qc, qi, qs, &
             cldfra, relhum, &
@@ -46,9 +46,17 @@ contains
         real(kind_phys) :: esw, esi, qvsw, qvsi, qcld, weight, qvs
         real(kind_phys) :: exponent, satdef
 
-        cldfra(:, :) = 0.0_kind_phys
-        relhum(:, :) = 0.0_kind_phys
+        !$acc data copyin(pres, temp, qv, qc, qi, qs) copy(cldfra, relhum)
+        !$acc parallel loop collapse(2) default(present)
+        do k = 1, size(cldfra, 2)
+            do i = 1, size(cldfra, 1)
+                cldfra(i, k) = 0.0_kind_phys
+                relhum(i, k) = 0.0_kind_phys
+            end do
+        end do
 
+        !$acc parallel loop collapse(2) default(present) &
+        !$acc   private(esw, esi, qvsw, qvsi, qcld, weight, qvs, exponent, satdef)
         do k = 1, pver
             do i = 1, ncol
                 ! Saturation vapor pressures wrt water and ice.
@@ -97,6 +105,7 @@ contains
                 end if
             end do
         end do
+        !$acc end data
 
         errmsg = ''
         errflg = 0
