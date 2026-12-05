@@ -108,7 +108,8 @@ contains
         use module_mp_tempo_aerosols, only: init_water_friendly_aerosols, init_ice_friendly_aerosols
         use module_mp_tempo_cfgs, only: ty_tempo_cfgs
         use module_mp_tempo_driver, only: ty_tempo_driver_diags, &
-                                          tempo_aerosol_surface_emissions, tempo_run
+                                          tempo_aerosol_surface_emissions, tempo_run, &
+                                          tempo_diags_device_exit
         use module_mp_tempo_params, only: eps, nain1
 
         integer, intent(in) :: ncol, pver, curr_step, num_subcyc
@@ -437,10 +438,13 @@ contains
             tempo_driver_diags % refl10cm(:, :, 1), tempo_driver_diags % re_cloud(:, :, 1), &
             tempo_driver_diags % re_ice(:, :, 1), tempo_driver_diags % re_snow(:, :, 1), &
             frozen_fraction, refl10cm, re_cloud, re_ice, re_snow)
+        ! tempo_driver_diags is local: remove its device copies before it is deallocated
+        call tempo_diags_device_exit(tempo_driver_diags)
         !$acc end data
     end subroutine mp_tempo_run
     ! Adds one subcycle's TEMPO precipitation (mm) to the totals (m). The TEMPO diagnostics are
-    ! host arrays (tempo_run copies them back), passed here as plain arrays.
+    ! device-resident in OpenACC builds (tempo_run creates them on the device and its kernel
+    ! writes them), passed here as plain arrays.
     subroutine mp_tempo_accumulate_precip(ncol, rain_precip, ice_precip, snow_precip, graupel_precip, &
             rain, ice, snow, graupel, prcp)
         use ccpp_kinds, only: kind_phys
@@ -451,7 +455,7 @@ contains
 
         integer :: i
 
-        !$acc parallel loop copyin(rain_precip, ice_precip, snow_precip, graupel_precip) &
+        !$acc parallel loop present(rain_precip, ice_precip, snow_precip, graupel_precip) &
         !$acc   copy(rain, ice, snow, graupel, prcp)
         do i = 1, ncol
             rain(i) = rain(i) + &
@@ -487,7 +491,8 @@ contains
 
         integer :: i, k
 
-        !$acc data copyin(frozen_fraction_t, refl10cm_t, re_cloud_t, re_ice_t, re_snow_t) &
+        ! the TEMPO diagnostics (*_t) are device-resident (see mp_tempo_accumulate_precip)
+        !$acc data present(frozen_fraction_t, refl10cm_t, re_cloud_t, re_ice_t, re_snow_t) &
         !$acc      copy(frozen_fraction, refl10cm, re_cloud, re_ice, re_snow)
         !$acc parallel loop
         do i = 1, ncol
