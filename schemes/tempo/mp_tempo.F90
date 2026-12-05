@@ -136,7 +136,7 @@ contains
         character(*), intent(out) :: errmsg
         integer, intent(out) :: errflg
 
-        integer :: i
+        integer :: i, k, n
         integer :: ids, ide, jds, jde, kds, kde, &
                    ims, ime, jms, jme, kms, kme, &
                    its, ite, jts, jte, kts, kte
@@ -164,20 +164,79 @@ contains
         errmsg = ''
         errflg = 0
 
-        rain(:) = 0.0_kind_phys
-        ice(:) = 0.0_kind_phys
-        snow(:) = 0.0_kind_phys
-        graupel(:) = 0.0_kind_phys
-        prcp(:) = 0.0_kind_phys
+        ! Work arrays for the optional TEMPO fields (allocated before the device data region, so
+        ! that the error returns below leave no region open).
+        if (tempo_cfgs % aerosolaware_flag) then
+            allocate(nwfa_r1(ncol, pver, 1), nwfa2d_1(ncol, 1), &
+                errmsg=errmsg, stat=errflg)
 
-        dz_r1(:, :, 1) = dz(:, pver:1:-1)
-        w_r1(:, :, 1) = w(:, pver:1:-1)
-        p_r1(:, :, 1) = p(:, pver:1:-1)
-        exner_r1(:, :, 1) = exner(:, pver:1:-1)
+            if (errflg /= 0) then
+                errmsg = 'mp_tempo_run: Failed to allocate "nwfa_r1", "nwfa2d_1"' // new_line('') // &
+                    trim(adjustl(errmsg))
+
+                return
+            end if
+
+            allocate(new_nc_r1(ncol, pver, 1), new_nwfa_r1(ncol, pver, 1), new_nifa_r1(ncol, pver, 1), &
+                errmsg=errmsg, stat=errflg)
+
+            if (errflg /= 0) then
+                errmsg = 'mp_tempo_run: Failed to allocate "new_nc_r1", "new_nwfa_r1", "new_nifa_r1"' // new_line('') // &
+                    trim(adjustl(errmsg))
+
+                return
+            end if
+        end if
+
+        if (tempo_cfgs % hailaware_flag) then
+            allocate(new_ng_r1(ncol, pver, 1), new_volg_r1(ncol, pver, 1), &
+                errmsg=errmsg, stat=errflg)
+
+            if (errflg /= 0) then
+                errmsg = 'mp_tempo_run: Failed to allocate "new_ng_r1", "new_volg_r1"' // new_line('') // &
+                    trim(adjustl(errmsg))
+
+                return
+            end if
+        end if
+
+        !$acc data copyin(dz, w, p, exner, th, qv, qc, qr, qi, qs, qg, nr, ni, nc, ng, volg) &
+        !$acc      copy(nwfa, nifa, nwfa2d, nifa2d, tend_th, tend_qv, tend_qc, tend_qr, tend_qi, tend_qs, &
+        !$acc           tend_qg, tend_nr, tend_ni, tend_nc, tend_nwfa, tend_nifa, tend_ng, tend_volg) &
+        !$acc      copyout(rain, ice, snow, graupel, prcp, frozen_fraction, refl10cm, re_cloud, re_ice, re_snow) &
+        !$acc      create(dz_r1, w_r1, p_r1, exner_r1, new_th_r1, new_qv_r1, new_qc_r1, new_qr_r1, &
+        !$acc             new_qi_r1, new_qs_r1, new_qg_r1, new_nr_r1, new_ni_r1)
+        if (tempo_cfgs % aerosolaware_flag) then
+            !$acc enter data create(nwfa_r1, nwfa2d_1, new_nc_r1, new_nwfa_r1, new_nifa_r1)
+        end if
+        if (tempo_cfgs % hailaware_flag) then
+            !$acc enter data create(new_ng_r1, new_volg_r1)
+        end if
+
+        !$acc parallel loop
+        do i = 1, ncol
+            rain(i) = 0.0_kind_phys
+            ice(i) = 0.0_kind_phys
+            snow(i) = 0.0_kind_phys
+            graupel(i) = 0.0_kind_phys
+            prcp(i) = 0.0_kind_phys
+        end do
+
+        !$acc parallel loop collapse(2)
+        do k = 1, pver
+            do i = 1, ncol
+                dz_r1(i, k, 1) = dz(i, pver + 1 - k)
+                w_r1(i, k, 1) = w(i, pver + 1 - k)
+                p_r1(i, k, 1) = p(i, pver + 1 - k)
+                exner_r1(i, k, 1) = exner(i, pver + 1 - k)
+            end do
+        end do
 
         ! Check for existing CCN and IN aerosol data. If missing,
         ! fill in just a basic vertical profile that is somewhat boundary layer following.
+        ! Runs once per run, on the host.
         if (curr_step == 0 .and. initial_run .and. tempo_cfgs % aerosolaware_flag) then
+            !$acc update self(dz_r1, nwfa, nifa, nwfa2d, nifa2d)
             ! Potential cloud condensation nuclei (CCN).
             if (maxval(nwfa) < eps) then
                 do i = 1, ncol
@@ -220,57 +279,43 @@ contains
             where (nifa <= 0.0_kind_phys)
                 nifa = nain1 * 0.01_kind_phys
             end where
+            !$acc update device(nwfa, nifa, nwfa2d, nifa2d)
         end if
 
-        new_th_r1(:, :, 1) = th(:, pver:1:-1)
-        new_qv_r1(:, :, 1) = qv(:, pver:1:-1)
-        new_qc_r1(:, :, 1) = qc(:, pver:1:-1)
-        new_qr_r1(:, :, 1) = qr(:, pver:1:-1)
-        new_qi_r1(:, :, 1) = qi(:, pver:1:-1)
-        new_qs_r1(:, :, 1) = qs(:, pver:1:-1)
-        new_qg_r1(:, :, 1) = qg(:, pver:1:-1)
-        new_nr_r1(:, :, 1) = nr(:, pver:1:-1)
-        new_ni_r1(:, :, 1) = ni(:, pver:1:-1)
+        !$acc parallel loop collapse(2)
+        do k = 1, pver
+            do i = 1, ncol
+                new_th_r1(i, k, 1) = th(i, pver + 1 - k)
+                new_qv_r1(i, k, 1) = qv(i, pver + 1 - k)
+                new_qc_r1(i, k, 1) = qc(i, pver + 1 - k)
+                new_qr_r1(i, k, 1) = qr(i, pver + 1 - k)
+                new_qi_r1(i, k, 1) = qi(i, pver + 1 - k)
+                new_qs_r1(i, k, 1) = qs(i, pver + 1 - k)
+                new_qg_r1(i, k, 1) = qg(i, pver + 1 - k)
+                new_nr_r1(i, k, 1) = nr(i, pver + 1 - k)
+                new_ni_r1(i, k, 1) = ni(i, pver + 1 - k)
+            end do
+        end do
 
         if (tempo_cfgs % aerosolaware_flag) then
-            allocate(nwfa_r1(ncol, pver, 1), nwfa2d_1(ncol, 1), &
-                errmsg=errmsg, stat=errflg)
-
-            if (errflg /= 0) then
-                errmsg = 'mp_tempo_run: Failed to allocate "nwfa_r1", "nwfa2d_1"' // new_line('') // &
-                    trim(adjustl(errmsg))
-
-                return
-            end if
-
-            allocate(new_nc_r1(ncol, pver, 1), new_nwfa_r1(ncol, pver, 1), new_nifa_r1(ncol, pver, 1), &
-                errmsg=errmsg, stat=errflg)
-
-            if (errflg /= 0) then
-                errmsg = 'mp_tempo_run: Failed to allocate "new_nc_r1", "new_nwfa_r1", "new_nifa_r1"' // new_line('') // &
-                    trim(adjustl(errmsg))
-
-                return
-            end if
-
-            new_nc_r1(:, :, 1) = nc(:, pver:1:-1)
-            new_nwfa_r1(:, :, 1) = nwfa(:, pver:1:-1)
-            new_nifa_r1(:, :, 1) = nifa(:, pver:1:-1)
+            !$acc parallel loop collapse(2)
+            do k = 1, pver
+                do i = 1, ncol
+                    new_nc_r1(i, k, 1) = nc(i, pver + 1 - k)
+                    new_nwfa_r1(i, k, 1) = nwfa(i, pver + 1 - k)
+                    new_nifa_r1(i, k, 1) = nifa(i, pver + 1 - k)
+                end do
+            end do
         end if
 
         if (tempo_cfgs % hailaware_flag) then
-            allocate(new_ng_r1(ncol, pver, 1), new_volg_r1(ncol, pver, 1), &
-                errmsg=errmsg, stat=errflg)
-
-            if (errflg /= 0) then
-                errmsg = 'mp_tempo_run: Failed to allocate "new_ng_r1", "new_volg_r1"' // new_line('') // &
-                    trim(adjustl(errmsg))
-
-                return
-            end if
-
-            new_ng_r1(:, :, 1) = ng(:, pver:1:-1)
-            new_volg_r1(:, :, 1) = volg(:, pver:1:-1)
+            !$acc parallel loop collapse(2)
+            do k = 1, pver
+                do i = 1, ncol
+                    new_ng_r1(i, k, 1) = ng(i, pver + 1 - k)
+                    new_volg_r1(i, k, 1) = volg(i, pver + 1 - k)
+                end do
+            end do
         end if
 
         ! Set subcycle timestep.
@@ -296,16 +341,29 @@ contains
         kme = pver
         kte = pver
 
-        do i = 1, num_subcyc
+        do n = 1, num_subcyc
             if (tempo_cfgs % aerosolaware_flag) then
-                nwfa_r1(:, :, 1) = nwfa(:, pver:1:-1)
-                nwfa2d_1(:, 1) = nwfa2d(:)
+                !$acc parallel loop collapse(2)
+                do k = 1, pver
+                    do i = 1, ncol
+                        nwfa_r1(i, k, 1) = nwfa(i, pver + 1 - k)
+                    end do
+                end do
+                !$acc parallel loop
+                do i = 1, ncol
+                    nwfa2d_1(i, 1) = nwfa2d(i)
+                end do
 
                 call tempo_aerosol_surface_emissions( &
                     dt=dtime_subcyc, nwfa=nwfa_r1, nwfa2d=nwfa2d_1, &
                     ims=ims, ime=ime, jms=jms, jme=jme, kms=kms, kme=kme, kts=kts)
 
-                new_nwfa_r1(:, :, 1) = nwfa_r1(:, :, 1)
+                !$acc parallel loop collapse(2)
+                do k = 1, pver
+                    do i = 1, ncol
+                        new_nwfa_r1(i, k, 1) = nwfa_r1(i, k, 1)
+                    end do
+                end do
             end if
 
             call tempo_run( &
@@ -321,39 +379,39 @@ contains
                 tempo_diags=tempo_driver_diags)
 
             ! TEMPO precipitation output is in mm. Convert to m and accumulate.
-            rain(:) = rain(:) + &
-                max(0.0_kind_phys, tempo_driver_diags % rain_precip(:, 1)) / 1000.0_kind_phys
-            ice(:) = ice(:) + &
-                max(0.0_kind_phys, tempo_driver_diags % ice_liquid_equiv_precip(:, 1)) / 1000.0_kind_phys
-            snow(:) = snow(:) + ( &
-                max(0.0_kind_phys, tempo_driver_diags % ice_liquid_equiv_precip(:, 1)) + &
-                max(0.0_kind_phys, tempo_driver_diags % snow_liquid_equiv_precip(:, 1)) &
-                ) / 1000.0_kind_phys
-            graupel(:) = graupel(:) + &
-                max(0.0_kind_phys, tempo_driver_diags % graupel_liquid_equiv_precip(:, 1)) / 1000.0_kind_phys
-            prcp(:) = prcp(:) + ( &
-                max(0.0_kind_phys, tempo_driver_diags % rain_precip(:, 1)) + &
-                max(0.0_kind_phys, tempo_driver_diags % ice_liquid_equiv_precip(:, 1)) + &
-                max(0.0_kind_phys, tempo_driver_diags % snow_liquid_equiv_precip(:, 1)) + &
-                max(0.0_kind_phys, tempo_driver_diags % graupel_liquid_equiv_precip(:, 1)) &
-                ) / 1000.0_kind_phys
+            call mp_tempo_accumulate_precip(ncol, &
+                tempo_driver_diags % rain_precip(:, 1), tempo_driver_diags % ice_liquid_equiv_precip(:, 1), &
+                tempo_driver_diags % snow_liquid_equiv_precip(:, 1), &
+                tempo_driver_diags % graupel_liquid_equiv_precip(:, 1), &
+                rain, ice, snow, graupel, prcp)
         end do
 
-        tend_th(:, :) = tend_th(:, :) + (new_th_r1(:, pver:1:-1, 1) - th(:, :)) / dtime_phys
-        tend_qv(:, :) = tend_qv(:, :) + (new_qv_r1(:, pver:1:-1, 1) - qv(:, :)) / dtime_phys
-        tend_qc(:, :) = tend_qc(:, :) + (new_qc_r1(:, pver:1:-1, 1) - qc(:, :)) / dtime_phys
-        tend_qr(:, :) = tend_qr(:, :) + (new_qr_r1(:, pver:1:-1, 1) - qr(:, :)) / dtime_phys
-        tend_qi(:, :) = tend_qi(:, :) + (new_qi_r1(:, pver:1:-1, 1) - qi(:, :)) / dtime_phys
-        tend_qs(:, :) = tend_qs(:, :) + (new_qs_r1(:, pver:1:-1, 1) - qs(:, :)) / dtime_phys
-        tend_qg(:, :) = tend_qg(:, :) + (new_qg_r1(:, pver:1:-1, 1) - qg(:, :)) / dtime_phys
-        tend_nr(:, :) = tend_nr(:, :) + (new_nr_r1(:, pver:1:-1, 1) - nr(:, :)) / dtime_phys
-        tend_ni(:, :) = tend_ni(:, :) + (new_ni_r1(:, pver:1:-1, 1) - ni(:, :)) / dtime_phys
+        !$acc parallel loop collapse(2)
+        do k = 1, pver
+            do i = 1, ncol
+                tend_th(i, k) = tend_th(i, k) + (new_th_r1(i, pver + 1 - k, 1) - th(i, k)) / dtime_phys
+                tend_qv(i, k) = tend_qv(i, k) + (new_qv_r1(i, pver + 1 - k, 1) - qv(i, k)) / dtime_phys
+                tend_qc(i, k) = tend_qc(i, k) + (new_qc_r1(i, pver + 1 - k, 1) - qc(i, k)) / dtime_phys
+                tend_qr(i, k) = tend_qr(i, k) + (new_qr_r1(i, pver + 1 - k, 1) - qr(i, k)) / dtime_phys
+                tend_qi(i, k) = tend_qi(i, k) + (new_qi_r1(i, pver + 1 - k, 1) - qi(i, k)) / dtime_phys
+                tend_qs(i, k) = tend_qs(i, k) + (new_qs_r1(i, pver + 1 - k, 1) - qs(i, k)) / dtime_phys
+                tend_qg(i, k) = tend_qg(i, k) + (new_qg_r1(i, pver + 1 - k, 1) - qg(i, k)) / dtime_phys
+                tend_nr(i, k) = tend_nr(i, k) + (new_nr_r1(i, pver + 1 - k, 1) - nr(i, k)) / dtime_phys
+                tend_ni(i, k) = tend_ni(i, k) + (new_ni_r1(i, pver + 1 - k, 1) - ni(i, k)) / dtime_phys
+            end do
+        end do
 
         if (tempo_cfgs % aerosolaware_flag) then
-            tend_nc(:, :) = tend_nc(:, :) + (new_nc_r1(:, pver:1:-1, 1) - nc(:, :)) / dtime_phys
-            tend_nwfa(:, :) = tend_nwfa(:, :) + (new_nwfa_r1(:, pver:1:-1, 1) - nwfa(:, :)) / dtime_phys
-            tend_nifa(:, :) = tend_nifa(:, :) + (new_nifa_r1(:, pver:1:-1, 1) - nifa(:, :)) / dtime_phys
+            !$acc parallel loop collapse(2)
+            do k = 1, pver
+                do i = 1, ncol
+                    tend_nc(i, k) = tend_nc(i, k) + (new_nc_r1(i, pver + 1 - k, 1) - nc(i, k)) / dtime_phys
+                    tend_nwfa(i, k) = tend_nwfa(i, k) + (new_nwfa_r1(i, pver + 1 - k, 1) - nwfa(i, k)) / dtime_phys
+                    tend_nifa(i, k) = tend_nifa(i, k) + (new_nifa_r1(i, pver + 1 - k, 1) - nifa(i, k)) / dtime_phys
+                end do
+            end do
 
+            !$acc exit data delete(nwfa_r1, nwfa2d_1, new_nc_r1, new_nwfa_r1, new_nifa_r1)
             deallocate(nwfa_r1)
             deallocate(nwfa2d_1)
             deallocate(new_nc_r1)
@@ -362,18 +420,88 @@ contains
         end if
 
         if (tempo_cfgs % hailaware_flag) then
-            tend_ng(:, :) = tend_ng(:, :) + (new_ng_r1(:, pver:1:-1, 1) - ng(:, :)) / dtime_phys
-            tend_volg(:, :) = tend_volg(:, :) + (new_volg_r1(:, pver:1:-1, 1) - volg(:, :)) / dtime_phys
+            !$acc parallel loop collapse(2)
+            do k = 1, pver
+                do i = 1, ncol
+                    tend_ng(i, k) = tend_ng(i, k) + (new_ng_r1(i, pver + 1 - k, 1) - ng(i, k)) / dtime_phys
+                    tend_volg(i, k) = tend_volg(i, k) + (new_volg_r1(i, pver + 1 - k, 1) - volg(i, k)) / dtime_phys
+                end do
+            end do
 
+            !$acc exit data delete(new_ng_r1, new_volg_r1)
             deallocate(new_ng_r1)
             deallocate(new_volg_r1)
         end if
 
-        frozen_fraction(:) = tempo_driver_diags % frozen_fraction(:, 1)
-        refl10cm(:, :) = tempo_driver_diags % refl10cm(:, pver:1:-1, 1)
-        ! These are in um, not m.
-        re_cloud(:, :) = tempo_driver_diags % re_cloud(:, pver:1:-1, 1)
-        re_ice(:, :) = tempo_driver_diags % re_ice(:, pver:1:-1, 1)
-        re_snow(:, :) = tempo_driver_diags % re_snow(:, pver:1:-1, 1)
+        call mp_tempo_copy_diagnostics(ncol, pver, tempo_driver_diags % frozen_fraction(:, 1), &
+            tempo_driver_diags % refl10cm(:, :, 1), tempo_driver_diags % re_cloud(:, :, 1), &
+            tempo_driver_diags % re_ice(:, :, 1), tempo_driver_diags % re_snow(:, :, 1), &
+            frozen_fraction, refl10cm, re_cloud, re_ice, re_snow)
+        !$acc end data
     end subroutine mp_tempo_run
+    ! Adds one subcycle's TEMPO precipitation (mm) to the totals (m). The TEMPO diagnostics are
+    ! host arrays (tempo_run copies them back), passed here as plain arrays.
+    subroutine mp_tempo_accumulate_precip(ncol, rain_precip, ice_precip, snow_precip, graupel_precip, &
+            rain, ice, snow, graupel, prcp)
+        use ccpp_kinds, only: kind_phys
+
+        integer, intent(in) :: ncol
+        real(kind_phys), intent(in) :: rain_precip(:), ice_precip(:), snow_precip(:), graupel_precip(:)
+        real(kind_phys), intent(inout) :: rain(:), ice(:), snow(:), graupel(:), prcp(:)
+
+        integer :: i
+
+        !$acc parallel loop copyin(rain_precip, ice_precip, snow_precip, graupel_precip) &
+        !$acc   copy(rain, ice, snow, graupel, prcp)
+        do i = 1, ncol
+            rain(i) = rain(i) + &
+                max(0.0_kind_phys, rain_precip(i)) / 1000.0_kind_phys
+            ice(i) = ice(i) + &
+                max(0.0_kind_phys, ice_precip(i)) / 1000.0_kind_phys
+            snow(i) = snow(i) + ( &
+                max(0.0_kind_phys, ice_precip(i)) + &
+                max(0.0_kind_phys, snow_precip(i)) &
+                ) / 1000.0_kind_phys
+            graupel(i) = graupel(i) + &
+                max(0.0_kind_phys, graupel_precip(i)) / 1000.0_kind_phys
+            prcp(i) = prcp(i) + ( &
+                max(0.0_kind_phys, rain_precip(i)) + &
+                max(0.0_kind_phys, ice_precip(i)) + &
+                max(0.0_kind_phys, snow_precip(i)) + &
+                max(0.0_kind_phys, graupel_precip(i)) &
+                ) / 1000.0_kind_phys
+        end do
+    end subroutine mp_tempo_accumulate_precip
+
+    ! Copies the last subcycle's TEMPO diagnostics into the scheme outputs, reversing the
+    ! vertical index. The effective radii stay in um.
+    subroutine mp_tempo_copy_diagnostics(ncol, pver, frozen_fraction_t, refl10cm_t, re_cloud_t, &
+            re_ice_t, re_snow_t, frozen_fraction, refl10cm, re_cloud, re_ice, re_snow)
+        use ccpp_kinds, only: kind_phys
+
+        integer, intent(in) :: ncol, pver
+        real(kind_phys), intent(in) :: frozen_fraction_t(:), refl10cm_t(:, :), re_cloud_t(:, :), &
+            re_ice_t(:, :), re_snow_t(:, :)
+        real(kind_phys), intent(inout) :: frozen_fraction(:), refl10cm(:, :), re_cloud(:, :), &
+            re_ice(:, :), re_snow(:, :)
+
+        integer :: i, k
+
+        !$acc data copyin(frozen_fraction_t, refl10cm_t, re_cloud_t, re_ice_t, re_snow_t) &
+        !$acc      copy(frozen_fraction, refl10cm, re_cloud, re_ice, re_snow)
+        !$acc parallel loop
+        do i = 1, ncol
+            frozen_fraction(i) = frozen_fraction_t(i)
+        end do
+        !$acc parallel loop collapse(2)
+        do k = 1, pver
+            do i = 1, ncol
+                refl10cm(i, k) = refl10cm_t(i, pver + 1 - k)
+                re_cloud(i, k) = re_cloud_t(i, pver + 1 - k)
+                re_ice(i, k) = re_ice_t(i, pver + 1 - k)
+                re_snow(i, k) = re_snow_t(i, pver + 1 - k)
+            end do
+        end do
+        !$acc end data
+    end subroutine mp_tempo_copy_diagnostics
 end module mp_tempo
