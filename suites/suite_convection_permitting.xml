@@ -48,7 +48,11 @@
     <!-- Begin section RRTMGP radiation scheme -->
     <scheme>rrtmgp_pre</scheme>
 
-    <scheme>aerosol_optics</scheme>
+    <!-- Bulk aerosols only (BAM): the tables (init only) are sized, then filled,
+         before bulk_aerosol_optics uses them; runs on the GPU. -->
+    <scheme>bulk_aerosol_optics_sizes</scheme>
+    <scheme>bulk_aerosol_optics_tables</scheme>
+    <scheme>bulk_aerosol_optics</scheme>
     <scheme>aerosol_optics_diagnostics</scheme>
 
     <scheme>rrtmgp_cloud_optics_setup</scheme>
