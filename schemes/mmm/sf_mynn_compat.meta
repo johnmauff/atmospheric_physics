@@ -354,6 +354,12 @@
   type = real | kind = kind_phys
   dimensions = (horizontal_dimension)
   intent = out
+[ ustm ]
+  standard_name = surface_friction_velocity_assuming_no_correction_for_surface_convective_velocity_scale
+  units = m s-1
+  type = real | kind = kind_phys
+  dimensions = (horizontal_dimension)
+  intent = out
 [ errmsg ]
   standard_name = ccpp_error_message
   long_name = Error message for error handling in CCPP
@@ -773,7 +779,7 @@
   units = m s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
-  intent = out
+  intent = inout
 [ ck ]
   standard_name = bulk_exchange_coefficient_for_enthalpy_at_2m
   units = 1

@@ -73,6 +73,10 @@ contains
         character(*), intent(out) :: errmsg
         integer, intent(out) :: errflg
 
+        ! Runs on the device: history_out_field accumulates device data in
+        ! place (gpu-history-accumulate).
+        !$acc data present(lh, hfx, qfx, cd, cda, ck, cka, q2, t2, th2, u10, v10, &
+        !$acc              ustm, wstar, qstar)
         call history_out_field('sf_mynn_lh', lh)
         call history_out_field('sf_mynn_hfx', hfx)
         call history_out_field('sf_mynn_qfx', qfx)
@@ -91,6 +95,7 @@ contains
         call history_out_field('sf_mynn_ustm', ustm)
         call history_out_field('sf_mynn_wstar', wstar)
         call history_out_field('sf_mynn_qstar', qstar)
+        !$acc end data
 
         errmsg = ''
         errflg = 0
