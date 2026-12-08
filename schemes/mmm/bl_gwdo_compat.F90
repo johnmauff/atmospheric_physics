@@ -10,7 +10,7 @@ module bl_gwdo_compat
 contains
     !> \section arg_table_bl_gwdo_compat_pre_run Argument Table
     !! \htmlinclude bl_gwdo_compat_pre_run.html
-    pure subroutine bl_gwdo_compat_pre_run( &
+    subroutine bl_gwdo_compat_pre_run( &
             u, v, &
             uproj, vproj, &
             errmsg, errflg)
@@ -21,6 +21,8 @@ contains
         character(*), intent(out) :: errmsg
         integer, intent(out) :: errflg
 
+        integer :: i, k
+
         errmsg = ''
         errflg = 0
 
@@ -29,8 +31,13 @@ contains
         ! CAM-SIMA.
 
         ! X and Y winds are just eastward and northward winds, respectively.
-        uproj(:, :) = u(:, :)
-        vproj(:, :) = v(:, :)
+        !$acc parallel loop gang vector collapse(2) copyin(u, v) copyout(uproj, vproj)
+        do k = 1, size(u, 2)
+            do i = 1, size(u, 1)
+                uproj(i, k) = u(i, k)
+                vproj(i, k) = v(i, k)
+            end do
+        end do
     end subroutine bl_gwdo_compat_pre_run
 
     !> \section arg_table_bl_gwdo_compat_init Argument Table
@@ -98,52 +105,81 @@ contains
         character(*), intent(out) :: errmsg
         integer, intent(out) :: errflg
 
-        real(kind_phys) :: rublten_p(size(rublten, 1), size(rublten, 2)), &
-                           rvblten_p(size(rvblten, 1), size(rvblten, 2))
+        ! MMM physics counts levels from the bottom: the level-dependent arrays are passed as
+        ! flipped copies (*_f), not as reversed sections, so that bl_gwdo_run gets contiguous
+        ! device arrays. Same values as the former reversed sections; only copies differ.
+        real(kind_phys) :: rublten_f(size(rublten, 1), size(rublten, 2)), &
+                           rvblten_f(size(rvblten, 1), size(rvblten, 2)), &
+                           dtaux3d_f(size(dtaux3d, 1), size(dtaux3d, 2)), &
+                           dtauy3d_f(size(dtauy3d, 1), size(dtauy3d, 2)), &
+                           uproj_f(size(uproj, 1), size(uproj, 2)), &
+                           vproj_f(size(vproj, 1), size(vproj, 2)), &
+                           t1_f(size(t1, 1), size(t1, 2)), &
+                           q1_f(size(q1, 1), size(q1, 2)), &
+                           prsi_f(size(prsi, 1), size(prsi, 2)), &
+                           prsl_f(size(prsl, 1), size(prsl, 2)), &
+                           prslk_f(size(prslk, 1), size(prslk, 2)), &
+                           zl_f(size(zl, 1), size(zl, 2))
+        integer :: i, k, nz, nzi
 
-        rublten_p(:, :) = 0.0_kind_phys
-        rvblten_p(:, :) = 0.0_kind_phys
+        nz = size(t1, 2)
+        nzi = size(prsi, 2)
 
-        ! Some schemes of MMM physics expect vertical indexes to be in ascending order from bottom to top of atmosphere,
-        ! which is the exact opposite to CAM-SIMA.
-        !
-        ! For all variables with a vertical dimension, they must be flipped upside down.
-        ! This can be achieved by the `associate` construct with array bounds remapping so that the actual array bounds
-        ! stays intact elsewhere.
-        associate ( &
-                rublten_r => rublten_p(:, size(rublten_p, 2):1:-1), &
-                rvblten_r => rvblten_p(:, size(rvblten_p, 2):1:-1), &
-                dtaux3d_r => dtaux3d(:, size(dtaux3d, 2):1:-1), &
-                dtauy3d_r => dtauy3d(:, size(dtauy3d, 2):1:-1), &
-                uproj_r => uproj(:, size(uproj, 2):1:-1), &
-                vproj_r => vproj(:, size(vproj, 2):1:-1), &
-                t1_r => t1(:, size(t1, 2):1:-1), &
-                q1_r => q1(:, size(q1, 2):1:-1), &
-                prsi_r => prsi(:, size(prsi, 2):1:-1), &
-                prsl_r => prsl(:, size(prsl, 2):1:-1), &
-                prslk_r => prslk(:, size(prslk, 2):1:-1), &
-                zl_r => zl(:, size(zl, 2):1:-1))
-            call bl_gwdo_run( &
-                sina, cosa, &
-                rublten_r, rvblten_r, &
-                dtaux3d_r, dtauy3d_r, &
-                dusfcg, dvsfcg, &
-                uproj_r, vproj_r, &
-                t1_r, q1_r, &
-                prsi_r, prsl_r, prslk_r, zl_r, &
-                var, oc1, &
-                oa2d1, oa2d2, &
-                oa2d3, oa2d4, &
-                ol2d1, ol2d2, &
-                ol2d3, ol2d4, &
-                g_, cp_, rd_, rv_, fv_, pi_, &
-                dxmeter, deltim, &
-                its, ite, kte, kme, &
-                errmsg, errflg)
-        end associate
+        !$acc data copyin(sina, cosa, uproj, vproj, t1, q1, prsi, prsl, prslk, zl, var, oc1, &
+        !$acc             oa2d1, oa2d2, oa2d3, oa2d4, ol2d1, ol2d2, ol2d3, ol2d4, dxmeter) &
+        !$acc      copy(rublten, rvblten) copyout(dtaux3d, dtauy3d, dusfcg, dvsfcg) &
+        !$acc      create(rublten_f, rvblten_f, dtaux3d_f, dtauy3d_f, uproj_f, vproj_f, t1_f, q1_f, &
+        !$acc             prsi_f, prsl_f, prslk_f, zl_f)
 
-        rublten(:, :) = rublten(:, :) + rublten_p(:, :)
-        rvblten(:, :) = rvblten(:, :) + rvblten_p(:, :)
+        !$acc parallel loop gang vector collapse(2) default(present)
+        do k = 1, nz
+            do i = 1, size(t1, 1)
+                rublten_f(i, k) = 0.0_kind_phys
+                rvblten_f(i, k) = 0.0_kind_phys
+                uproj_f(i, k) = uproj(i, nz + 1 - k)
+                vproj_f(i, k) = vproj(i, nz + 1 - k)
+                t1_f(i, k) = t1(i, nz + 1 - k)
+                q1_f(i, k) = q1(i, nz + 1 - k)
+                prsl_f(i, k) = prsl(i, nz + 1 - k)
+                prslk_f(i, k) = prslk(i, nz + 1 - k)
+                zl_f(i, k) = zl(i, nz + 1 - k)
+            end do
+        end do
+        !$acc parallel loop gang vector collapse(2) default(present)
+        do k = 1, nzi
+            do i = 1, size(prsi, 1)
+                prsi_f(i, k) = prsi(i, nzi + 1 - k)
+            end do
+        end do
+
+        call bl_gwdo_run( &
+            sina, cosa, &
+            rublten_f, rvblten_f, &
+            dtaux3d_f, dtauy3d_f, &
+            dusfcg, dvsfcg, &
+            uproj_f, vproj_f, &
+            t1_f, q1_f, &
+            prsi_f, prsl_f, prslk_f, zl_f, &
+            var, oc1, &
+            oa2d1, oa2d2, &
+            oa2d3, oa2d4, &
+            ol2d1, ol2d2, &
+            ol2d3, ol2d4, &
+            g_, cp_, rd_, rv_, fv_, pi_, &
+            dxmeter, deltim, &
+            its, ite, kte, kme, &
+            errmsg, errflg)
+
+        !$acc parallel loop gang vector collapse(2) default(present)
+        do k = 1, nz
+            do i = 1, size(t1, 1)
+                rublten(i, k) = rublten(i, k) + rublten_f(i, nz + 1 - k)
+                rvblten(i, k) = rvblten(i, k) + rvblten_f(i, nz + 1 - k)
+                dtaux3d(i, k) = dtaux3d_f(i, nz + 1 - k)
+                dtauy3d(i, k) = dtauy3d_f(i, nz + 1 - k)
+            end do
+        end do
+        !$acc end data
 
         errmsg = ''
         errflg = 0

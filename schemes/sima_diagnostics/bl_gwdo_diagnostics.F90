@@ -41,10 +41,12 @@ contains
         character(*), intent(out) :: errmsg
         integer, intent(out) :: errflg
 
+        !$acc data present(dtaux3d, dtauy3d, dusfcg, dvsfcg)
         call history_out_field('bl_gwdo_dtaux3d', dtaux3d)
         call history_out_field('bl_gwdo_dtauy3d', dtauy3d)
         call history_out_field('bl_gwdo_dusfcg', dusfcg)
         call history_out_field('bl_gwdo_dvsfcg', dvsfcg)
+        !$acc end data
 
         errmsg = ''
         errflg = 0
