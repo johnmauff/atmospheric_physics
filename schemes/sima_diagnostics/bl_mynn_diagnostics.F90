@@ -212,6 +212,12 @@ contains
         character(*), intent(out) :: errmsg
         integer, intent(out) :: errflg
 
+        !$acc data present(qke, qke_adv, tsq, qsq, cov, pblh, el_pbl, sh, sm, &
+        !$acc              qc_bl, qi_bl, cldfra_bl, edmf_a, edmf_w, &
+        !$acc              edmf_qt, edmf_thl, edmf_ent, edmf_qc, sub_thl, sub_sqv, &
+        !$acc              det_thl, det_sqv, edmf_a_dd, edmf_w_dd, &
+        !$acc              edmf_qt_dd, edmf_thl_dd, edmf_ent_dd, edmf_qc_dd, exch_h, exch_m, &
+        !$acc              dqke, qwt, qshear, qbuoy, qdiss, maxwidth, maxmf, ztop_plume)
         call history_out_field('bl_mynn_qke', qke)
         call history_out_field('bl_mynn_qke_adv', qke_adv)
         call history_out_field('bl_mynn_tsq', tsq)
@@ -250,6 +256,7 @@ contains
         call history_out_field('bl_mynn_maxwidth', maxwidth)
         call history_out_field('bl_mynn_maxmf', maxmf)
         call history_out_field('bl_mynn_ztop_plume', ztop_plume)
+        !$acc end data
 
         errmsg = ''
         errflg = 0
