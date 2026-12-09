@@ -66,6 +66,10 @@ CONTAINS
      logical :: dosw_next
      integer :: nstepsw_next, idx
      integer :: nday_loc, nnite_loc   ! counts, computed on the device
+     ! column chunks of the device compaction: per-chunk counts, then offsets
+     integer, parameter :: chunk = 128
+     integer :: nchunk, ic, i0, i1, nd, nn, tmp
+     integer, allocatable :: chunk_day(:), chunk_nite(:)
 
      ! Get timestep of next radiation calculation
      dosw_next = .false.
@@ -80,29 +84,69 @@ CONTAINS
         end if
      end do
      ! Gather night/day column indices.
-     ! OpenACC: the compaction depends on order (running counts), so it runs
-     ! in one device thread, the same loop as on the host: the lists are in
-     ! column order. Only the two counts return to the host (host code sizes
-     ! arrays with them); the lists stay on the device.
-     !$acc serial copyin(coszrs) copyout(idxday, idxnite, nday_loc, nnite_loc)
-     nday_loc = 0
-     nnite_loc = 0
+     ! OpenACC: the lists are in column order (running counts). On the device
+     ! in three steps, the same lists as the host loop: (1) count the day and
+     ! night columns of each chunk of columns, a thread per chunk; (2) turn the
+     ! counts into each chunk's starting offsets (a sequential scan over the
+     ! chunks); (3) each chunk's thread fills its part of the lists in column
+     ! order. Only the two counts return to the host (host code sizes arrays
+     ! with them); the lists stay on the device.
+     nchunk = (ncol + chunk - 1) / chunk
+     allocate(chunk_day(nchunk), chunk_nite(nchunk))
+     !$acc data copyin(coszrs) copyout(idxday, idxnite) create(chunk_day, chunk_nite)
+     !$acc parallel loop
      do idx = 1, size(idxday)
         idxday(idx) = 0
      end do
+     !$acc parallel loop
      do idx = 1, size(idxnite)
         idxnite(idx) = 0
      end do
-     do idx = 1, ncol
-        if ( coszrs(idx) > 0.0_kind_phys ) then
-           nday_loc = nday_loc + 1
-           idxday(nday_loc) = idx
-        else
-           nnite_loc = nnite_loc + 1
-           idxnite(nnite_loc) = idx
-        end if
+     !$acc parallel loop gang vector private(i0, i1, nd)
+     do ic = 1, nchunk
+        i0 = (ic - 1)*chunk + 1
+        i1 = min(ic*chunk, ncol)
+        nd = 0
+        !$acc loop seq
+        do idx = i0, i1
+           if ( coszrs(idx) > 0.0_kind_phys ) nd = nd + 1
+        end do
+        chunk_day(ic) = nd
+        chunk_nite(ic) = (i1 - i0 + 1) - nd
      end do
+     !$acc serial copyout(nday_loc, nnite_loc)
+     nd = 0
+     nn = 0
+     do ic = 1, nchunk
+        tmp = chunk_day(ic)
+        chunk_day(ic) = nd
+        nd = nd + tmp
+        tmp = chunk_nite(ic)
+        chunk_nite(ic) = nn
+        nn = nn + tmp
+     end do
+     nday_loc = nd
+     nnite_loc = nn
      !$acc end serial
+     !$acc parallel loop gang vector private(i0, i1, nd, nn)
+     do ic = 1, nchunk
+        i0 = (ic - 1)*chunk + 1
+        i1 = min(ic*chunk, ncol)
+        nd = chunk_day(ic)
+        nn = chunk_nite(ic)
+        !$acc loop seq
+        do idx = i0, i1
+           if ( coszrs(idx) > 0.0_kind_phys ) then
+              nd = nd + 1
+              idxday(nd) = idx
+           else
+              nn = nn + 1
+              idxnite(nn) = idx
+           end if
+        end do
+     end do
+     !$acc end data
+     deallocate(chunk_day, chunk_nite)
      nday = nday_loc
      nnite = nnite_loc
 

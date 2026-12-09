@@ -212,6 +212,8 @@ CONTAINS
       integer  :: nvals_m(num_constituents)         ! nvals per constituent
       real(kind_phys) :: worst                      ! biggest violator
       real(kind_phys) :: worst_m(num_constituents)  ! worst per constituent
+      integer  :: nvals_km(lver, num_constituents)          ! nvals per level and constituent
+      real(kind_phys) :: worst_km(lver, num_constituents)   ! worst per level and constituent
       !
       !-----------------------------------------------------------------------
       !
@@ -233,17 +235,20 @@ CONTAINS
       !
       ! Test all field values for being less than minimum value. Set q = qmin
       ! for all such points; count the offenders and find the worst one, per
-      ! constituent. One GPU kernel: a gang per constituent, the levels and
-      ! columns reduced by its vector lanes. The data clauses are
-      ! present-or-copy: q is used in place when it is already on the device.
+      ! constituent. One GPU kernel: a gang per constituent and level (a gang
+      ! per constituent alone left most of the GPU idle), the columns reduced
+      ! by its vector lanes; the per-level counts and minima are combined on
+      ! the host (integer sums and minima: the same result in any order). The
+      ! data clauses are present-or-copy: q is used in place when it is
+      ! already on the device.
       !
-      !$acc parallel loop gang copyin(qmin) copy(q) copyout(nvals_m, worst_m) &
-      !$acc private(nvals, worst)
+      !$acc parallel loop gang collapse(2) copyin(qmin) copy(q) &
+      !$acc copyout(nvals_km, worst_km) private(nvals, worst)
       do m = 1, num_constituents
-         nvals = 0
-         worst = worst_reset
-         !$acc loop vector collapse(2) reduction(+:nvals) reduction(min:worst)
          do k = 1, lver
+            nvals = 0
+            worst = worst_reset
+            !$acc loop vector reduction(+:nvals) reduction(min:worst)
             do i = 1, num_columns
                if (q(i,k,m) < qmin(m)) then
                   nvals = nvals + 1
@@ -251,9 +256,13 @@ CONTAINS
                   q(i,k,m) = qmin(m)
                end if
             end do
+            nvals_km(k,m) = nvals
+            worst_km(k,m) = worst
          end do
-         nvals_m(m) = nvals
-         worst_m(m) = worst
+      end do
+      do m = 1, num_constituents
+         nvals_m(m) = sum(nvals_km(:,m))
+         worst_m(m) = minval(worst_km(:,m))
       end do
 
       ! Statistics for the summary (qneg_timestep_final), on the host.

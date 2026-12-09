@@ -88,8 +88,10 @@ subroutine rrtmgp_lw_mcica_subcol_gen_run( &
    integer :: kiss_seed1, kiss_seed2, kiss_seed3, kiss_seed4
    integer(int64) :: s1, s2, s3, s4        ! KISS state of a column
    real(kind_phys) :: rand_num             ! random number (KISS)
-   real(kind_phys) :: cdf(ngpt,ncol,nlay)  ! random numbers
-   real(kind_phys) :: tauc(nbnd,ncol,nlay)
+   ! column index first: the kernels below run a thread per column (and subcolumn),
+   ! so neighbouring threads access neighbouring elements (coalesced)
+   real(kind_phys) :: cdf(ncol,ngpt,nlay)  ! random numbers
+   real(kind_phys) :: tauc(ncol,nbnd,nlay)
    real(kind_phys) :: tau_k
    !------------------------------------------------------------------------------------------
 
@@ -125,9 +127,9 @@ subroutine rrtmgp_lw_mcica_subcol_gen_run( &
          do bnd = 1, nbnd
             tau_k = c_cld_lw_abs(bnd,idx,ktopcam+kdx-1)
             if (tau_k > 0.0_kind_phys) then
-               tauc(bnd,idx,kdx) = tau_k
+               tauc(idx,bnd,kdx) = tau_k
             else
-               tauc(bnd,idx,kdx) = 0.0_kind_phys
+               tauc(idx,bnd,kdx) = 0.0_kind_phys
             end if
          end do
       end do
@@ -155,7 +157,7 @@ subroutine rrtmgp_lw_mcica_subcol_gen_run( &
       do isubcol = 1, ngpt
          !$acc loop seq
          do kdx = 1, nlay
-            cdf(isubcol,idx,kdx) = kiss_rng_next(s1, s2, s3, s4)
+            cdf(idx,isubcol,kdx) = kiss_rng_next(s1, s2, s3, s4)
          end do
       end do
    end do
@@ -168,14 +170,14 @@ subroutine rrtmgp_lw_mcica_subcol_gen_run( &
 
    ! (each subcolumn of each column is independent; the levels are sequential)
    !$acc parallel loop async gang vector collapse(2) default(present)
-   do idx = 1, ncol
-      do isubcol = 1, ngpt
+   do isubcol = 1, ngpt
+      do idx = 1, ncol
          !$acc loop seq
          do kdx = 2, nlay
-            if (cdf(isubcol,idx,kdx-1) > 1._kind_phys - cldf(idx,kdx-1) ) then
-               cdf(isubcol,idx,kdx) = cdf(isubcol,idx,kdx-1)
+            if (cdf(idx,isubcol,kdx-1) > 1._kind_phys - cldf(idx,kdx-1) ) then
+               cdf(idx,isubcol,kdx) = cdf(idx,isubcol,kdx-1)
             else
-               cdf(isubcol,idx,kdx) = cdf(isubcol,idx,kdx) * (1._kind_phys - cldf(idx,kdx-1))
+               cdf(idx,isubcol,kdx) = cdf(idx,isubcol,kdx) * (1._kind_phys - cldf(idx,kdx-1))
             end if
          end do
       end do
@@ -200,10 +202,10 @@ subroutine rrtmgp_lw_mcica_subcol_gen_run( &
    do isubcol = 1, ngpt
       do kdx = 1, nlay
          do idx = 1, ncol
-            if (cdf(isubcol,idx,kdx) >= 1._kind_phys - cldf(idx,kdx) .and. &
+            if (cdf(idx,isubcol,kdx) >= 1._kind_phys - cldf(idx,kdx) .and. &
                 cldf(idx,kdx) > 0._kind_phys) then
                cloud_lw%optical_props%tau(idx,ktoprad+kdx-1,isubcol) = &
-                    tauc(gpt2band(isubcol),idx,kdx)
+                    tauc(idx,gpt2band(isubcol),kdx)
             else
                cloud_lw%optical_props%tau(idx,ktoprad+kdx-1,isubcol) = 0._kind_phys
             end if

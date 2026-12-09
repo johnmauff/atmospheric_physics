@@ -64,11 +64,13 @@ subroutine rrtmgp_sw_mcica_subcol_gen_run(dosw, kdist_sw, nswbands, nswgpts, nda
 
    ! The daylight columns (1:nday) and the CAM layers in the radiation
    ! calculation (1:pver-ktopcam+1, not the "extra layer")
-   real(kind_phys) :: cdf(nswgpts,nday,pver-ktopcam+1)    ! random numbers
+   ! column index first: the kernels below run a thread per column (and subcolumn),
+   ! so neighbouring threads access neighbouring elements (coalesced)
+   real(kind_phys) :: cdf(nday,nswgpts,pver-ktopcam+1)    ! random numbers
    real(kind_phys) :: cldfrac(nday,pver-ktopcam+1)        ! cloud fraction clipped to cldmin
-   real(kind_phys) :: tauc(nswbands,nday,pver-ktopcam+1)  ! cloud optical depth
-   real(kind_phys) :: ssac(nswbands,nday,pver-ktopcam+1)  ! single scattering albedo
-   real(kind_phys) :: asmc(nswbands,nday,pver-ktopcam+1)  ! asymmetry parameter
+   real(kind_phys) :: tauc(nday,nswbands,pver-ktopcam+1)  ! cloud optical depth
+   real(kind_phys) :: ssac(nday,nswbands,pver-ktopcam+1)  ! single scattering albedo
+   real(kind_phys) :: asmc(nday,nswbands,pver-ktopcam+1)  ! asymmetry parameter
    integer :: nver
    !--------------------------------------------------------------------------------
 
@@ -138,13 +140,13 @@ subroutine rrtmgp_sw_mcica_subcol_gen_run(dosw, kdist_sw, nswbands, nswgpts, nda
                end if
                ! set value of single scattering albedo; asymmetry to zero when tauc = 0
                if (tauc_k > 0.0_kind_phys) then
-                  ssac(n,i,k) = max(tau_w_k, tiny) / max(tauc_k, tiny)
+                  ssac(i,n,k) = max(tau_w_k, tiny) / max(tauc_k, tiny)
                else
-                  ssac(n,i,k) = 1.0_kind_phys
+                  ssac(i,n,k) = 1.0_kind_phys
                   asmc_k = 0.0_kind_phys
                end if
-               tauc(n,i,k) = tauc_k
-               asmc(n,i,k) = asmc_k
+               tauc(i,n,k) = tauc_k
+               asmc(i,n,k) = asmc_k
             end do
          end do
       end do
@@ -171,7 +173,7 @@ subroutine rrtmgp_sw_mcica_subcol_gen_run(dosw, kdist_sw, nswbands, nswgpts, nda
          do isubcol = 1, nswgpts
             !$acc loop seq
             do k = 1, nver
-               cdf(isubcol,i,k) = kiss_rng_next(s1, s2, s3, s4)
+               cdf(i,isubcol,k) = kiss_rng_next(s1, s2, s3, s4)
             end do
          end do
       end do
@@ -183,14 +185,14 @@ subroutine rrtmgp_sw_mcica_subcol_gen_run(dosw, kdist_sw, nswbands, nswgpts, nda
       !    - if the layer above is clear, use a new random number
       ! (each subcolumn of each column is independent; the levels are sequential)
       !$acc parallel loop async gang vector collapse(2) default(present)
-      do i = 1, nday
-         do isubcol = 1, nswgpts
+      do isubcol = 1, nswgpts
+         do i = 1, nday
             !$acc loop seq
             do k = 2, nver
-               if (cdf(isubcol,i,k-1) > 1._kind_phys - cldfrac(i,k-1) ) then
-                  cdf(isubcol,i,k) = cdf(isubcol,i,k-1)
+               if (cdf(i,isubcol,k-1) > 1._kind_phys - cldfrac(i,k-1) ) then
+                  cdf(i,isubcol,k) = cdf(i,isubcol,k-1)
                else
-                  cdf(isubcol,i,k) = cdf(isubcol,i,k) * (1._kind_phys - cldfrac(i,k-1))
+                  cdf(i,isubcol,k) = cdf(i,isubcol,k) * (1._kind_phys - cldfrac(i,k-1))
                end if
             end do
          end do
@@ -217,12 +219,12 @@ subroutine rrtmgp_sw_mcica_subcol_gen_run(dosw, kdist_sw, nswbands, nswgpts, nda
       do igpt = 1, nswgpts
          do k = 1, nver
             do i = 1, nday
-               if (cdf(igpt,i,k) >= 1._kind_phys - cldfrac(i,k) .and. &
+               if (cdf(i,igpt,k) >= 1._kind_phys - cldfrac(i,k) .and. &
                    cldfrac(i,k) > 0._kind_phys) then
                   n = gpt2band(igpt)
-                  cloud_sw%optical_props%g  (i,ktoprad+k-1,igpt) = asmc(n,i,k)
-                  cloud_sw%optical_props%ssa(i,ktoprad+k-1,igpt) = ssac(n,i,k)
-                  cloud_sw%optical_props%tau(i,ktoprad+k-1,igpt) = tauc(n,i,k)
+                  cloud_sw%optical_props%g  (i,ktoprad+k-1,igpt) = asmc(i,n,k)
+                  cloud_sw%optical_props%ssa(i,ktoprad+k-1,igpt) = ssac(i,n,k)
+                  cloud_sw%optical_props%tau(i,ktoprad+k-1,igpt) = tauc(i,n,k)
                else
                   cloud_sw%optical_props%g  (i,ktoprad+k-1,igpt) = 0._kind_phys
                   cloud_sw%optical_props%ssa(i,ktoprad+k-1,igpt) = 1._kind_phys
