@@ -110,6 +110,9 @@ contains
         use module_mp_tempo_driver, only: ty_tempo_driver_diags, &
                                           tempo_aerosol_surface_emissions, tempo_run, &
                                           tempo_diags_device_exit
+#ifdef _OPENACC
+        use module_mp_tempo_driver, only: tempo_run_subcycled
+#endif
         use module_mp_tempo_params, only: eps, nain1
 
         integer, intent(in) :: ncol, pver, curr_step, num_subcyc
@@ -161,6 +164,10 @@ contains
         real(kind_phys), allocatable :: new_ng_r1(:, :, :)
         real(kind_phys), allocatable :: new_volg_r1(:, :, :)
         type(ty_tempo_driver_diags) :: tempo_driver_diags
+        ! OpenACC: each sub-step's precipitation (mm) from the fused sub-step kernel,
+        ! (ncol, num_subcyc): passed to tempo_run_subcycled's (ncol, 1, num_subcyc) dummies
+        real(kind_phys), allocatable :: rain_sub(:, :), ice_sub(:, :), snow_sub(:, :), &
+            graupel_sub(:, :)
 
         errmsg = ''
         errflg = 0
@@ -200,6 +207,20 @@ contains
                 return
             end if
         end if
+
+#ifdef _OPENACC
+        allocate(rain_sub(ncol, num_subcyc), ice_sub(ncol, num_subcyc), &
+            snow_sub(ncol, num_subcyc), graupel_sub(ncol, num_subcyc), &
+            errmsg=errmsg, stat=errflg)
+
+        if (errflg /= 0) then
+            errmsg = 'mp_tempo_run: Failed to allocate the sub-step precipitation arrays' // &
+                new_line('') // trim(adjustl(errmsg))
+
+            return
+        end if
+        !$acc enter data create(rain_sub, ice_sub, snow_sub, graupel_sub)
+#endif
 
         !$acc data copyin(dz, w, p, exner, th, qv, qc, qr, qi, qs, qg, nr, ni, nc, ng, volg) &
         !$acc      copy(nwfa, nifa, nwfa2d, nifa2d, tend_th, tend_qv, tend_qc, tend_qr, tend_qi, tend_qs, &
@@ -342,6 +363,33 @@ contains
         kme = pver
         kte = pver
 
+#ifdef _OPENACC
+        ! All sub-steps in one kernel launch per column (tempo_run_subcycled): the same results as
+        ! the loop below, which restarts nwfa from its input value and adds the surface emission
+        ! in every sub-step (new_nwfa_r1 holds the input value here).
+        if (tempo_cfgs % aerosolaware_flag) then
+            !$acc parallel loop
+            do i = 1, ncol
+                nwfa2d_1(i, 1) = nwfa2d(i)
+            end do
+        end if
+
+        call tempo_run_subcycled( &
+            itimestep=curr_step + 1, dt=dtime_subcyc, num_subcycles=num_subcyc, &
+            dz=dz_r1, w=w_r1, p=p_r1, pii=exner_r1, th=new_th_r1, &
+            qv=new_qv_r1, qc=new_qc_r1, qr=new_qr_r1, qi=new_qi_r1, qs=new_qs_r1, qg=new_qg_r1, nr=new_nr_r1, ni=new_ni_r1, &
+            nc=new_nc_r1, nwfa=new_nwfa_r1, nifa=new_nifa_r1, &
+            ng=new_ng_r1, qb=new_volg_r1, nwfa2d=nwfa2d_1, &
+            ims=ims, ime=ime, jms=jms, jme=jme, kms=kms, kme=kme, &
+            its=its, ite=ite, jts=jts, jte=jte, kts=kts, kte=kte, &
+            tempo_cfgs=tempo_cfgs, tempo_diags=tempo_driver_diags, &
+            rain_precip_sub=rain_sub, ice_liquid_equiv_precip_sub=ice_sub, &
+            snow_liquid_equiv_precip_sub=snow_sub, graupel_liquid_equiv_precip_sub=graupel_sub)
+
+        ! TEMPO precipitation output is in mm. Convert to m and accumulate, sub-step by sub-step.
+        call mp_tempo_accumulate_precip(ncol, rain_sub, ice_sub, snow_sub, graupel_sub, &
+            rain, ice, snow, graupel, prcp)
+#else
         do n = 1, num_subcyc
             if (tempo_cfgs % aerosolaware_flag) then
                 !$acc parallel loop collapse(2)
@@ -381,11 +429,12 @@ contains
 
             ! TEMPO precipitation output is in mm. Convert to m and accumulate.
             call mp_tempo_accumulate_precip(ncol, &
-                tempo_driver_diags % rain_precip(:, 1), tempo_driver_diags % ice_liquid_equiv_precip(:, 1), &
-                tempo_driver_diags % snow_liquid_equiv_precip(:, 1), &
-                tempo_driver_diags % graupel_liquid_equiv_precip(:, 1), &
+                tempo_driver_diags % rain_precip, tempo_driver_diags % ice_liquid_equiv_precip, &
+                tempo_driver_diags % snow_liquid_equiv_precip, &
+                tempo_driver_diags % graupel_liquid_equiv_precip, &
                 rain, ice, snow, graupel, prcp)
         end do
+#endif
 
         !$acc parallel loop collapse(2)
         do k = 1, pver
@@ -441,39 +490,47 @@ contains
         ! tempo_driver_diags is local: remove its device copies before it is deallocated
         call tempo_diags_device_exit(tempo_driver_diags)
         !$acc end data
+#ifdef _OPENACC
+        !$acc exit data delete(rain_sub, ice_sub, snow_sub, graupel_sub)
+        deallocate(rain_sub, ice_sub, snow_sub, graupel_sub)
+#endif
     end subroutine mp_tempo_run
-    ! Adds one subcycle's TEMPO precipitation (mm) to the totals (m). The TEMPO diagnostics are
-    ! device-resident in OpenACC builds (tempo_run creates them on the device and its kernel
-    ! writes them), passed here as plain arrays.
+    ! Adds TEMPO precipitation (mm) to the totals (m), one sub-step (second index) after the other:
+    ! one sub-step per call on the host, all of them at once after the fused OpenACC kernel. The
+    ! TEMPO precipitation arrays are device-resident in OpenACC builds, passed here as plain arrays.
     subroutine mp_tempo_accumulate_precip(ncol, rain_precip, ice_precip, snow_precip, graupel_precip, &
             rain, ice, snow, graupel, prcp)
         use ccpp_kinds, only: kind_phys
 
         integer, intent(in) :: ncol
-        real(kind_phys), intent(in) :: rain_precip(:), ice_precip(:), snow_precip(:), graupel_precip(:)
+        real(kind_phys), intent(in) :: rain_precip(:, :), ice_precip(:, :), snow_precip(:, :), &
+            graupel_precip(:, :)
         real(kind_phys), intent(inout) :: rain(:), ice(:), snow(:), graupel(:), prcp(:)
 
-        integer :: i
+        integer :: i, n
 
         !$acc parallel loop present(rain_precip, ice_precip, snow_precip, graupel_precip) &
         !$acc   copy(rain, ice, snow, graupel, prcp)
         do i = 1, ncol
-            rain(i) = rain(i) + &
-                max(0.0_kind_phys, rain_precip(i)) / 1000.0_kind_phys
-            ice(i) = ice(i) + &
-                max(0.0_kind_phys, ice_precip(i)) / 1000.0_kind_phys
-            snow(i) = snow(i) + ( &
-                max(0.0_kind_phys, ice_precip(i)) + &
-                max(0.0_kind_phys, snow_precip(i)) &
-                ) / 1000.0_kind_phys
-            graupel(i) = graupel(i) + &
-                max(0.0_kind_phys, graupel_precip(i)) / 1000.0_kind_phys
-            prcp(i) = prcp(i) + ( &
-                max(0.0_kind_phys, rain_precip(i)) + &
-                max(0.0_kind_phys, ice_precip(i)) + &
-                max(0.0_kind_phys, snow_precip(i)) + &
-                max(0.0_kind_phys, graupel_precip(i)) &
-                ) / 1000.0_kind_phys
+            !$acc loop seq
+            do n = 1, size(rain_precip, 2)
+                rain(i) = rain(i) + &
+                    max(0.0_kind_phys, rain_precip(i, n)) / 1000.0_kind_phys
+                ice(i) = ice(i) + &
+                    max(0.0_kind_phys, ice_precip(i, n)) / 1000.0_kind_phys
+                snow(i) = snow(i) + ( &
+                    max(0.0_kind_phys, ice_precip(i, n)) + &
+                    max(0.0_kind_phys, snow_precip(i, n)) &
+                    ) / 1000.0_kind_phys
+                graupel(i) = graupel(i) + &
+                    max(0.0_kind_phys, graupel_precip(i, n)) / 1000.0_kind_phys
+                prcp(i) = prcp(i) + ( &
+                    max(0.0_kind_phys, rain_precip(i, n)) + &
+                    max(0.0_kind_phys, ice_precip(i, n)) + &
+                    max(0.0_kind_phys, snow_precip(i, n)) + &
+                    max(0.0_kind_phys, graupel_precip(i, n)) &
+                    ) / 1000.0_kind_phys
+            end do
         end do
     end subroutine mp_tempo_accumulate_precip
 
