@@ -75,6 +75,10 @@ contains
         character(*), intent(out) :: errmsg
         integer, intent(out) :: errflg
 
+        ! Runs on the device: history_out_field accumulates device data in
+        ! place (gpu-history-accumulate).
+        !$acc data present(rain, ice, snow, graupel, prcp, frozen_fraction, refl10cm, &
+        !$acc              re_cloud, re_ice, re_snow)
         call history_out_field('mp_tempo_rain', rain)
         call history_out_field('mp_tempo_ice', ice)
         call history_out_field('mp_tempo_snow', snow)
@@ -86,6 +90,7 @@ contains
         call history_out_field('mp_tempo_re_cloud', re_cloud)
         call history_out_field('mp_tempo_re_ice', re_ice)
         call history_out_field('mp_tempo_re_snow', re_snow)
+        !$acc end data
 
         errmsg = ''
         errflg = 0
