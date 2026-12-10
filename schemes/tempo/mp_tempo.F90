@@ -1,8 +1,16 @@
 !> This module contains the interstitial schemes for the TEMPO microphysics scheme.
 module mp_tempo
+    use module_mp_tempo_driver, only: ty_tempo_driver_diags
     implicit none
 
     private
+
+    ! TEMPO's diagnostics (precipitation, reflectivity, effective radii, ...): kept from step to
+    ! step (with their device copies in OpenACC builds) instead of being allocated, created on
+    ! the device, deleted and deallocated in every mp_tempo_run call; reallocated only if the
+    ! column or level count changes
+    type(ty_tempo_driver_diags), save :: tempo_driver_diags
+    integer, save :: diags_ncol = -1, diags_pver = -1
     public :: mp_tempo_init
     public :: mp_tempo_run
 contains
@@ -163,7 +171,7 @@ contains
         ! Only used when hail-aware.
         real(kind_phys), allocatable :: new_ng_r1(:, :, :)
         real(kind_phys), allocatable :: new_volg_r1(:, :, :)
-        type(ty_tempo_driver_diags) :: tempo_driver_diags
+        type(ty_tempo_driver_diags) :: no_diags  ! unallocated: assigning it frees tempo_driver_diags
         ! OpenACC: each sub-step's precipitation (mm) from the fused sub-step kernel,
         ! (ncol, num_subcyc): passed to tempo_run_subcycled's (ncol, 1, num_subcyc) dummies
         real(kind_phys), allocatable :: rain_sub(:, :), ice_sub(:, :), snow_sub(:, :), &
@@ -171,6 +179,16 @@ contains
 
         errmsg = ''
         errflg = 0
+
+        ! Diagnostics of another column or level count: remove the device copies and free them
+        ! (tempo_run / tempo_run_subcycled allocate them again)
+        if (allocated(tempo_driver_diags % rain_precip) .and. &
+            (diags_ncol /= ncol .or. diags_pver /= pver)) then
+            call tempo_diags_device_exit(tempo_driver_diags)
+            tempo_driver_diags = no_diags
+        end if
+        diags_ncol = ncol
+        diags_pver = pver
 
         ! Work arrays for the optional TEMPO fields (allocated before the device data region, so
         ! that the error returns below leave no region open).
@@ -487,8 +505,6 @@ contains
             tempo_driver_diags % refl10cm(:, :, 1), tempo_driver_diags % re_cloud(:, :, 1), &
             tempo_driver_diags % re_ice(:, :, 1), tempo_driver_diags % re_snow(:, :, 1), &
             frozen_fraction, refl10cm, re_cloud, re_ice, re_snow)
-        ! tempo_driver_diags is local: remove its device copies before it is deallocated
-        call tempo_diags_device_exit(tempo_driver_diags)
         !$acc end data
 #ifdef _OPENACC
         !$acc exit data delete(rain_sub, ice_sub, snow_sub, graupel_sub)
