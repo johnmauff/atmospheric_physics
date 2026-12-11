@@ -1,10 +1,7 @@
 module kessler
 
    use ccpp_kinds, only:  kind_phys
-#ifdef _OPENACC
-   use openacc
-#endif
-   
+
    implicit none
    private
    save
@@ -128,7 +125,8 @@ CONTAINS
                          rhalf(nz),     &          ! sqrt ( density (lowest_model_level) / density (model_level))
                          velqr(nz),     &          ! Terminal fall speed of rain water (m/s)
                          sed(nz),       &          ! Sedimentation rate
-                         pc(nz)                   ! Parameter: 3.8 hPa / pressure (in hPa)
+                         pc(nz),        &          ! Parameter: 3.8 hPa / pressure (in hPa)
+                         lvcp(nz)                 ! lv / (cpair * pk): the same at every sub-step
 
       real(kind_phys) :: f5,            &          ! Parameter for the computation of the condensation rate
                          f2x,           &          ! Parameter for the computation of the saturation mixing ratio
@@ -137,17 +135,15 @@ CONTAINS
                          qrprod,        &          ! qc & qr changes due to autoconversion and collection of cloud water by rain
                          prod,          &          ! Used to compute condensation rate
                          qvs,           &          ! Saturation mixing ratio (in gm/gm)
-                         dt0                       ! Subcycling time step (obeys 80% of the CFL constraint in the vertical)
+                         dt0,           &          ! Subcycling time step (obeys 80% of the CFL constraint in the vertical)
+                         rqr,           &          ! Rain water density, the base of the rain rates' powers
+                         evap                      ! Evaporation term of ern (0 without rain)
 
       real(kind_phys) :: time_counter,  &    ! Elapsed time during the subcycling steps
                          precl_acc           ! Time-weighted accumulation of the precipitation rate
 
       integer         :: col, klev                 ! Column and level indices
       integer         :: lyr_step                  ! Increment to move up a level
-      integer         :: colError
-      integer         :: iterCnt
-      logical         :: all_converged
-      real(kind_phys) :: dtmin
 
       ! Initialize output variables
       ! precl = 0._kind_phys
@@ -173,18 +169,19 @@ CONTAINS
       !------------------------------------------------
       !   Begin calculation
       !------------------------------------------------
-      !$acc parallel loop gang vector present(cpair,rair,pk,rho,qc,qr,qv,theta,z,precl) &
-      !$acc private(r,rhalf,pc,sed,velqr) default(present) reduction(min:dt0)
+      !$acc parallel loop gang vector_length(32) present(cpair,rair,pk,rho,qc,qr,qv,theta,z,precl) &
+      !$acc private(r,rhalf,pc,lvcp,sed,velqr) default(present) reduction(min:dt0)
       do col =1,ncol
+        !$acc loop vector private(xk)
         do klev=lyr_surf, lyr_toa, lyr_step
 
             !Calculate constants:
-            f5  = 4093._kind_phys * lv / cpair(col,klev) ! constant for the condensation rate
             xk  = cpair(col,klev) / rair(col,klev)       ! 1/kappa = cp/R
 
             r(klev)     = 0.001_kind_phys * rho(col, klev)
             rhalf(klev) = sqrt(rho(col, lyr_surf) / rho(col, klev))
             pc(klev)    = 3.8_kind_phys / ((pk(col, klev)**xk) * pref)
+            lvcp(klev)  = lv / (cpair(col, klev) * pk(col, klev))
             !
             ! if qr is (round-off) negative then the computation of
             ! velqr triggers floating point exception error when running
@@ -193,13 +190,21 @@ CONTAINS
             qr(col,klev) = MAX(qr(col,klev),0.0_kind_phys)
             !
             ! Liquid water terminal velocity (m/s) following Klemp and Wilhelmson (1978), Eq. (2.15)
-            velqr(klev)  = 36.34_kind_phys * rhalf(klev) *          &
-                 (qr(col, klev) * r(klev))**0.1364_kind_phys
+            ! (pow is skipped where qr = 0: pow(0, e > 0) = 0; the same for the other powers of qr)
+            rqr = qr(col, klev) * r(klev)
+            if (rqr > 0._kind_phys) then
+               velqr(klev)  = 36.34_kind_phys * rhalf(klev) * rqr**0.1364_kind_phys
+            else
+               velqr(klev)  = 0._kind_phys
+            end if
         enddo
 
 
+        ! Condensation rate constant; uses cpair at lyr_toa for every level
+        f5 = 4093._kind_phys * lv / cpair(col, lyr_toa)
         ! Compute maximum time step size in accordance with CFL condition
         dt0  = dt
+        !$acc loop vector reduction(min:dt0)
         do  klev=lyr_surf,lyr_toa - lyr_step,lyr_step
           ! NB: Original test for velqr /= 0 numerically unstable
           if (abs(velqr(klev)) > 1.0E-12_kind_phys) then
@@ -216,9 +221,6 @@ CONTAINS
 
         ! Check the time step dt0
         if (dt0 <  1.0E-12_kind_phys) then
-           !!$acc atomic write
-           colError = col
-           !!$acc atomic write
            errflg = 1
         end if
 
@@ -227,12 +229,9 @@ CONTAINS
          !return
        endif
 
-      iterCnt = 0
-      all_converged = .FALSE.
       ! Subcycle through the Kessler moisture processes,
       ! time loop ends when the physics time step is reached (within a margin of 1e-5 s)
       do while ( abs(dt - time_counter) > 1.0E-5_kind_phys)
-      !do while ( .not. all_converged)
 
          ! Precipitation rate (m_water/s) over the subcycled time step
          precl(col) = rho(col, lyr_surf) * qr(col, lyr_surf) * velqr(lyr_surf) / rhoqr
@@ -242,6 +241,7 @@ CONTAINS
          precl_acc = precl_acc + (precl(col) * dt0)
 
          ! Mass-weighted sedimentation term using upstream differencing
+         !$acc loop vector
          do klev = lyr_surf, lyr_toa - lyr_step, lyr_step
             sed(klev) = dt0 *                                                           &
                  ((r(klev+lyr_step) * qr(col, klev+lyr_step) * velqr(klev+lyr_step)) -  &
@@ -253,15 +253,25 @@ CONTAINS
                  (0.5_kind_phys * (z(col, lyr_toa)-z(col, lyr_toa-lyr_step)))
 
          ! Adjustment terms
+         !$acc loop vector private(qrprod, qvs, prod, ern, rqr, evap)
          do klev = lyr_surf, lyr_toa, lyr_step
 
             ! Autoconversion and collection rates following Klemp and Wilhelmson (1978), Eqs. (2.13a,b)
             ! the collection process is handled with a semi-implicit time stepping approach
-            qrprod = qc(col, klev) - (qc(col, klev) - dt0 *           &
-                 max(.001_kind_phys * (qc(col, klev)-.001_kind_phys), &
-                     0._kind_phys)) /                                 &
-                     (1._kind_phys + dt0 * 2.2_kind_phys *            &
-                      qr(col, klev)**.875_kind_phys)
+            ! (the formula is repeated in both branches on purpose: with only the denominator
+            ! inside the if, the compiler at -O2 computes the power at every level, rain or not)
+            if (qr(col, klev) > 0._kind_phys) then
+               qrprod = qc(col, klev) - (qc(col, klev) - dt0 *           &
+                    max(.001_kind_phys * (qc(col, klev)-.001_kind_phys), &
+                        0._kind_phys)) /                                 &
+                        (1._kind_phys + dt0 * 2.2_kind_phys *            &
+                         qr(col, klev)**.875_kind_phys)
+            else
+               ! No rain: the denominator is 1
+               qrprod = qc(col, klev) - (qc(col, klev) - dt0 *             &
+                    max(.001_kind_phys * (qc(col, klev) - .001_kind_phys), &
+                        0._kind_phys))
+            end if
             qc(col, klev) = max(qc(col, klev) - qrprod, 0._kind_phys)
             qr(col, klev) = max(qr(col, klev) + qrprod + sed(klev), 0._kind_phys)
 
@@ -272,37 +282,40 @@ CONTAINS
             prod = (qv(col, klev) - qvs) / (1._kind_phys + qvs*f5 / (pk(col, klev)*theta(col, klev) - 36._kind_phys)**2)
 
             ! Evaporation rate following Klemp and Wilhelmson (1978) Eq. (2.14a,b), also Durran and Klemp (1983) Eqs. (A8-A9)
-            ern = min(dt0 * (((1.6_kind_phys + 124.9_kind_phys*(r(klev)*qr(col, klev))**.2046_kind_phys) * &
-                 (r(klev) * qr(col, klev))**.525_kind_phys) /                                              &
-                 (2550000._kind_phys * pc(klev) / (3.8_kind_phys*qvs) + 540000._kind_phys)) *              &
-                 (dim(qvs,qv(col, klev)) / (r(klev)*qvs)),                                                 &
-                 max(-prod-qc(col, klev),0._kind_phys),qr(col, klev))
+            rqr = r(klev) * qr(col, klev)
+            if (rqr > 0._kind_phys) then
+               evap = dt0 * (((1.6_kind_phys + 124.9_kind_phys * rqr**.2046_kind_phys) *         &
+                    rqr**.525_kind_phys) /                                                       &
+                    (2550000._kind_phys * pc(klev) / (3.8_kind_phys * qvs) + 540000._kind_phys)) * &
+                    (dim(qvs, qv(col, klev)) / (r(klev) * qvs))
+            else
+               evap = 0._kind_phys
+            end if
+            ern = min(evap, max(-prod - qc(col, klev), 0._kind_phys), qr(col, klev))
 
             ! Saturation adjustment following Durran and Klemp (1983) Eqs. (A1-A4), also Klemp and Wilhelmson (1978) Eq. (3.10)
-            theta(col, klev)= theta(col, klev) + (lv / (cpair(col,klev) * pk(col, klev)) * (max(prod,-qc(col, klev)) - ern))
+            theta(col, klev)= theta(col, klev) + (lvcp(klev) * (max(prod,-qc(col, klev)) - ern))
             qv(col, klev) = (max(qv(col, klev) - max(prod, -qc(col, klev)) + ern, 0._kind_phys))
             qc(col, klev) = qc(col, klev) + max(prod, -qc(col, klev))
             qr(col, klev) = max(qr(col, klev) - ern, 0._kind_phys)
           enddo
-#if 0   
-#endif
 
           ! Compute the elapsed time
           time_counter = time_counter + dt0
-          ! Recalculate liquid water terminal velocity (m/s)
-          do klev = lyr_surf, lyr_toa, lyr_step
-             velqr(klev)  = 36.34_kind_phys * rhalf(klev) * (qr(col, klev)*r(klev))**0.1364_kind_phys
-          end do
-
-          ! recompute the time step
+          ! Recalculate liquid water terminal velocity (m/s) and, with it, the time step
           dt0 = max(dt - time_counter, 0.0_kind_phys)
-          do klev = lyr_surf, lyr_toa - lyr_step, lyr_step
-             if (abs(velqr(klev)) > 1.0E-12_kind_phys) then
+          !$acc loop vector private(rqr) reduction(min:dt0)
+          do klev = lyr_surf, lyr_toa, lyr_step
+             rqr = qr(col, klev) * r(klev)
+             if (rqr > 0._kind_phys) then
+                velqr(klev)  = 36.34_kind_phys * rhalf(klev) * rqr**0.1364_kind_phys
+             else
+                velqr(klev)  = 0._kind_phys
+             end if
+             if (klev /= lyr_toa .and. abs(velqr(klev)) > 1.0E-12_kind_phys) then
                 dt0 = min(dt0, 0.8_kind_phys*(z(col, klev+lyr_step) - z(col, klev)) / velqr(klev))
              end if
           end do
-
-          iterCnt=iterCnt+1
 
       end do  ! do while loop
 
@@ -311,6 +324,7 @@ CONTAINS
 
 
       ! Diagnostic: relative humidity (relhum)
+      !$acc loop vector private(qvs)
       do klev = lyr_surf,lyr_toa,lyr_step
          ! Saturation vapor mixing ratio (gm/gm)
          qvs = pc(klev) * exp(f2x*(pk(col, klev)*theta(col, klev) - 273._kind_phys) / (pk(col, klev)*theta(col, klev) &
@@ -320,49 +334,6 @@ CONTAINS
 
       end do ! column loop
 
-      !print *,'iteration Cnt: ',iterCnt
-
    end subroutine kessler_run
-
-   !=======================================================================
-   logical function all_equal(n, data,val) 
-
-      implicit none
-      integer, intent(in) :: n
-      real(kind_phys), intent(in) :: data(n)
-      real(kind_phys), intent(in) :: val
-
-      ! local variables
-      integer :: i
-      logical :: result
-
-      result = .true.
-
-      !$acc parallel loop gang vector present(data) reduction(.and.:result)
-      do i= 1, n
-         if(data(i) .ne. val) then 
-             result = .false.
-         endif
-      enddo
-      all_equal = result
-
-    end function all_equal
-
-!   subroutine kessler_run(ncol, nz, dt, lyr_surf, lyr_toa, cpair, rair, rho, z, &
-!        pk, theta, qv, qc, qr, precl, relhum, scheme_name, errmsg, errflg)
-!      integer,          intent(in)    :: ncol, nz
-!      real(kind_phys),  intent(in)    :: dt
-!      integer,          intent(in)    :: lyr_surf, lyr_toa
-!      real(kind_phys),  intent(in)    :: cpair(:,:), rair(:,:)
-!      real(kind_phys),  intent(in)    :: rho(:,:), z(:,:), pk(:,:)
-!      real(kind_phys),  intent(inout) :: theta(:,:), qv(:,:)
-!      real(kind_phys),  intent(inout) :: qc(:,:), qr(:,:)
-!      real(kind_phys),  intent(out)   :: precl(:), relhum(:,:)
-!      character(len=64),intent(out)   :: scheme_name
-!      character(len=*), intent(out)   :: errmsg
-!      integer,          intent(out)   :: errflg
-!      call kessler_runv2(ncol, nz, dt, lyr_surf, lyr_toa, cpair, rair, rho, z, &
-!           pk, theta, qv, qc, qr, precl, relhum, scheme_name, errmsg, errflg)
-!   end subroutine kessler_run
 
 end module kessler
