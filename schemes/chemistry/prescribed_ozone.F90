@@ -188,16 +188,12 @@ contains
     character(len=*),   intent(out)   :: errmsg
     integer,            intent(out)   :: errflg
 
-    ! conversion factor to mass mixing ratio (kg kg-1 dry), per point
-    real(kind_phys) :: to_mmr
-    ! how to_mmr is computed: 1 = 1, 2 = ozone_mw/mwdry, 3 = from t and pmiddry
+    ! how the conversion to kg kg-1 is computed: 1 = 1, 2 = ozone_mw/mwdry,
+    ! 3 = from t and pmiddry
     integer :: unit_kind
-    ! converted ozone at one point (stored once)
-    real(kind_phys) :: o3
-    integer :: i, k
 
-    ! prescribed ozone mass mixing ratio [kg kg-1 dry]
-    real(kind_phys) :: prescribed_ozone(ncol, pver)
+    ! prescribed ozone volume mixing ratio [mol mol-1 dry], diagnostic output
+    real(kind_phys) :: ozone_vmr(ncol, pver)
 
     ! units from file
     character(len=32) :: units_str
@@ -225,20 +221,15 @@ contains
       return
     end if
 
-    ! advance data in tracer_data to current time.
-    ! zi is device data; tracer_data reads it on the host only for
-    ! altitude-level files (alt_data), so refresh the host copy just then.
-    !$acc data present(zi)
-    if (tracer_data_file%alt_data) then
-      !$acc update self(zi)
-    end if
+    ! advance data in tracer_data to current time. In GPU builds tracer_data
+    ! interpolates on the device and leaves the field there. The present
+    ! clauses here (in the entry point) also tell the cap generator that
+    ! these arguments are device data.
+    !$acc data present(pmid, pint, phis, zi)
     call advance_trcdata(tracer_data_fields, tracer_data_file, &
                          pmid, pint, phis, zi)
     !$acc end data
     units_str = trim(tracer_data_fields(1)%units)
-
-    ! copy field from tracer_data container.
-    prescribed_ozone(:ncol,:pver) = tracer_data_fields(1)%data(:ncol, :pver)
 
     ! unit conversions needed for this field to be in kg kg-1 dry?
     select case(units_str)
@@ -254,11 +245,41 @@ contains
         return
     end select
 
-    ! Convert to kg kg-1 (dry) and write to the constituent array on the
-    ! device (the cap keeps the constituent array there); the converted field
-    ! comes back for the history output.
+    ! Convert to kg kg-1 (dry) into the constituent array, and to mol mol-1
+    ! (dry) for the diagnostic output, on the device from tracer_data's field.
+    !$acc data present(t, pmiddry, constituents) create(ozone_vmr)
+    call convert_ozone(ncol, pver, size(tracer_data_fields(1)%data, 1), unit_kind, &
+                       mwdry, boltz, tracer_data_fields(1)%data, t, pmiddry, &
+                       id_o3, constituents, ozone_vmr)
+
+    !$acc data present(ozone_vmr)
+    call history_out_field('ozone', ozone_vmr)
+    !$acc end data
+    !$acc end data
+
+  end subroutine prescribed_ozone_run
+
+  !> Converts the interpolated ozone field to kg kg-1 (dry) into the
+  !> constituent array and to mol mol-1 (dry) for the diagnostic. Explicit-shape
+  !> dummies: the field is a derived-type component in the caller, used here as
+  !> a plain (device-resident) array.
+  subroutine convert_ozone(ncol, pver, ldf, unit_kind, mwdry, boltz, fld, t, pmiddry, &
+                           id_o3, constituents, ozone_vmr)
+    integer,         intent(in)    :: ncol, pver, ldf, unit_kind, id_o3
+    real(kind_phys), intent(in)    :: mwdry, boltz
+    real(kind_phys), intent(in)    :: fld(ldf, pver)         ! from tracer_data, file units
+    real(kind_phys), intent(in)    :: t(:,:), pmiddry(:,:)
+    real(kind_phys), intent(inout) :: constituents(:,:,:)
+    real(kind_phys), intent(out)   :: ozone_vmr(ncol, pver)
+
+    ! conversion factor to mass mixing ratio (kg kg-1 dry), per point
+    real(kind_phys) :: to_mmr
+    ! converted ozone at one point
+    real(kind_phys) :: o3
+    integer :: i, k
+
     !$acc parallel loop gang vector collapse(2) private(to_mmr, o3) &
-    !$acc   copy(prescribed_ozone) copyin(t, pmiddry) copy(constituents)
+    !$acc   present(fld, ozone_vmr, t, pmiddry, constituents)
     do k = 1, pver
       do i = 1, ncol
         select case (unit_kind)
@@ -270,15 +291,11 @@ contains
           to_mmr = (ozone_mw*1e6_kind_phys*boltz*t(i,k))/&
                    (mwdry*pmiddry(i,k))
         end select
-        o3 = to_mmr * prescribed_ozone(i,k)
-        prescribed_ozone(i,k) = o3
+        o3 = to_mmr * fld(i,k)
         constituents(i, k, id_o3) = o3
+        ozone_vmr(i,k) = o3*(mwdry/ozone_mw)
       end do
     end do
-
-    ! convert to mol mol-1 (dry) only for diagnostic output
-    call history_out_field('ozone', prescribed_ozone(:ncol,:pver)*(mwdry/ozone_mw))
-
-  end subroutine prescribed_ozone_run
+  end subroutine convert_ozone
 
 end module prescribed_ozone

@@ -472,7 +472,7 @@ contains
     errmsg, errflg)
 
     ! host model dependency for tracer_data
-    use tracer_data,               only: advance_trcdata
+    use tracer_data,               only: advance_trcdata, trcdata_fields_to_host
 
     ! host model dependency for history output
     use cam_history,               only: history_out_field
@@ -507,15 +507,12 @@ contains
     if (.not. has_prescribed_aerosols) return
 
     ! Advance tracer_data to current time
-    ! zi is device data; tracer_data reads it on the host only for
-    ! altitude-level files (alt_data), so refresh the host copy just then.
-    !$acc data present(zi)
-    if (tracer_data_file%alt_data) then
-      !$acc update self(zi)
-    end if
+    ! GPU builds: tracer_data leaves the interpolated fields on the device
+    ! (and refreshes the host copies of the state it reads on the host);
+    ! this scheme reads the fields on the host.
     call advance_trcdata(tracer_data_fields, tracer_data_file, &
                          pmid, pint, phis, zi)
-    !$acc end data
+    call trcdata_fields_to_host(tracer_data_fields)
 
     ! Copy the prescribed aerosol data to constituent array
     ! Loop over aero_map_list to retrieve data from tracer_data_fields.
