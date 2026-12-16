@@ -334,6 +334,7 @@ contains
   subroutine rrtmgp_sw_gas_optics_run(dosw, iter_num, ncol, rrtmgp_phys_blksz, p_lay, p_lev, t_lay,  &
              gas_concs, sw_optical_props, sw_gas_props, toa_src_sw, errmsg, errflg)
    use ccpp_kinds,              only: kind_phys
+   use mo_rte_util_array,       only: zero_array
    use ccpp_gas_optics_rrtmgp,  only: ty_gas_optics_rrtmgp_ccpp
    use ccpp_gas_concentrations, only: ty_gas_concs_ccpp
    use ccpp_optical_props,      only: ty_optical_props_2str_ccpp
@@ -363,6 +364,8 @@ contains
    errflg = 0
 
    if (.not. dosw .or. ncol == 0) then
+      ! No shortwave this step: define the output (zero; nothing reads it)
+      call zero_array(size(toa_src_sw, 1), size(toa_src_sw, 2), toa_src_sw)
       return
    end if
 

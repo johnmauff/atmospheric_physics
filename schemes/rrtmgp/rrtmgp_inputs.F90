@@ -120,6 +120,17 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
      errflg = 0
 
      if (.not. dosw .and. .not. dolw) then
+        ! No radiation this step: define the outputs (zero; nothing reads
+        ! them on such steps)
+        call zero_array(size(t_rad, 1), size(t_rad, 2), t_rad)
+        call zero_array(size(pmid_rad, 1), size(pmid_rad, 2), pmid_rad)
+        call zero_array(size(pint_rad, 1), size(pint_rad, 2), pint_rad)
+        call zero_array(size(t_day, 1), size(t_day, 2), t_day)
+        call zero_array(size(pmid_day, 1), size(pmid_day, 2), pmid_day)
+        call zero_array(size(pint_day, 1), size(pint_day, 2), pint_day)
+        call zero_array(size(alb_dir, 1), size(alb_dir, 2), alb_dir)
+        call zero_array(size(alb_dif, 1), size(alb_dif, 2), alb_dif)
+        call zero_array(size(coszrs_day), coszrs_day)
         return
      end if
 
