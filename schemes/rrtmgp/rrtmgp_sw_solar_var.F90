@@ -22,7 +22,6 @@ contains
                                      nday, dosw, do_spectral_scaling, sfac, eccf, errmsg, errflg)
      use rrtmgp_sw_solar_var_setup, only: irrad, radbinmax, radbinmin
      use ccpp_kinds,                only : kind_phys
-     use mo_rte_util_array,         only : zero_array
 
      ! Arguments 
      real(kind_phys),    intent(inout) :: toa_flux(:,:)         ! top-of-atmosphere flux to be scaled (columns,gpts)
@@ -52,8 +51,6 @@ contains
      errmsg = ''
 
      if (.not. dosw .or. nday == 0) then
-        ! No shortwave this step: define the output (zero; nothing reads it)
-        call zero_array(size(sfac, 1), size(sfac, 2), sfac)
         return
      end if
 

@@ -17,7 +17,6 @@ contains
                                  sources, sfc_emiss_byband, lw_gas_props, aerlw, fluxlwUP_jac, lw_Ds,       &
                                  flux_clrsky, flux_allsky, errmsg, errflg)
     use ccpp_kinds,               only: kind_phys
-    use mo_rte_util_array,        only: zero_array
     use mo_rte_lw,                only: rte_lw
     use ccpp_fluxes_byband,       only: ty_fluxes_byband_ccpp
     use ccpp_optical_props,       only: ty_optical_props_1scl_ccpp
@@ -56,11 +55,7 @@ contains
     errmsg = ''
     errflg = 0
 
-    if (.not. doLWrad) then
-       ! No longwave this step: define the output (zero; nothing reads it)
-       call zero_array(size(lw_Ds, 1), size(lw_Ds, 2), lw_Ds)
-       return
-    end if
+    if (.not. doLWrad) return
 
     !$acc data copyin(lw_optical_props_clrsky%optical_props,lw_optical_props_clrsky%optical_props%tau,   &
     !$acc             aerlw%optical_props,aerlw%optical_props%tau,          &
