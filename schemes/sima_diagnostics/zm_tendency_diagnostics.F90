@@ -56,6 +56,10 @@ CONTAINS
 
       ! Runs on the device: history_out_field accumulates device data in
       ! place (gpu-history-accumulate); the constituent name lookup stays on the host.
+      ! The outer region makes the arguments present for any cap (it copies only
+      ! when the caller keeps them on the host); the present region inside tells
+      ! the cap generator they are device data.
+      !$acc data copyin(dqdt)
       !$acc data present(dqdt)
       do const_idx = 1, size(const_props)
          call const_props(const_idx)%standard_name(standard_name, errflg, errmsg)
@@ -74,6 +78,7 @@ CONTAINS
          end select
 
      end do
+      !$acc end data
       !$acc end data
 
    end subroutine zm_tendency_diagnostics_run

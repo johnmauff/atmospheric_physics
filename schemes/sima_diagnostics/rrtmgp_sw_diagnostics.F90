@@ -156,6 +156,11 @@ CONTAINS
       ! here or a contiguous section of an input). The flux arrays are only
       ! read through plain-array dummies (scatter_daylit), not as components
       ! in a kernel (nvfortran "partially present").
+      ! The outer copyin makes the inputs present for any cap (it copies only
+      ! when the caller keeps them on the host); the inner present tells the
+      ! cap generator they are device data, as this scheme also uses them
+      ! outside the region.
+      !$acc data copyin(idxday, pint, p_trop, fns, fcns, qrs, qrsc, fsnt, fsns, sols, soll, solsd, solld)
       !$acc data present(idxday, pint, p_trop, fns, fcns, qrs, qrsc, fsnt, fsns, &
       !$acc              sols, soll, solsd, solld) &
       !$acc      create(solin, fsntoa, fsntoac, fsutoa, fsdsc, fsds, flux_sw_up, &
@@ -254,6 +259,7 @@ CONTAINS
 
       ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
       !$acc wait
+      !$acc end data
       !$acc end data
 
       if (nbad > 0) then

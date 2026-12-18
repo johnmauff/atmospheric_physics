@@ -191,6 +191,22 @@ contains
 
     pumas_timestep = dtime/micro_mg_num_steps
 
+    ! The clauses copy only when the caller keeps the arguments on the host (a cap without
+    ! OpenACC directives); with the xdsl_ccpp GPU cap they are present.
+    !$acc data copyin(airT_in, airq_in, cldliq_in, cldice_in, numliq_in, numice_in, rainliq_in, &
+    !$acc             snowice_in, numrain_in, numsnow_in, graupice_in, numgraup_in, relvar_in, &
+    !$acc             accre_enhan_in, pmid_in, pdel_in, pint_in, strat_cldfrc_in, qsatfac_in, &
+    !$acc             naai_in, npccn_in, rndst_in, nacon_in, snowice_tend_external_in, &
+    !$acc             numsnow_tend_external_in, effi_external_in, frzimm_in, frzcnt_in, &
+    !$acc             frzdep_in) &
+    !$acc      copyout(pumas_airT, pumas_airq, pumas_cldliq, pumas_cldice, pumas_numliq, &
+    !$acc              pumas_numice, pumas_rainliq, pumas_snowice, pumas_numrain, &
+    !$acc              pumas_numsnow, pumas_graupice, pumas_numgraup, pumas_relvar, &
+    !$acc              pumas_accre_enhan, pumas_pmid, pumas_pdel, pumas_pint, &
+    !$acc              pumas_strat_cldfrc, pumas_strat_liq_cldfrc, pumas_strat_ice_cldfrc, &
+    !$acc              pumas_qsatfac, pumas_naai, pumas_npccn, pumas_rndst, pumas_nacon, &
+    !$acc              pumas_snowice_tend_external, pumas_numsnow_tend_external, &
+    !$acc              pumas_effi_external, pumas_frzimm, pumas_frzcnt, pumas_frzdep)
     ! Whole-array copies into the PUMAS arrays: one kernel each; the arrays
     ! get OpenACC's implicit present-or-copy.
     !$acc kernels default(present)
@@ -234,6 +250,7 @@ contains
     pumas_frzdep(:ncol,:) = real(frzdep_in(:,trop_cloud_top_lev:), pumas_r8)
     pumas_frzimm(:ncol,:) = real(frzimm_in(:,trop_cloud_top_lev:), pumas_r8)
     !$acc end kernels
+    !$acc end data
 
   end subroutine micro_pumas_ccpp_dimensions_pre_run
 

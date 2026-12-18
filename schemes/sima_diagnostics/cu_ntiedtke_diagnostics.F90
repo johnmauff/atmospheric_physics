@@ -54,7 +54,7 @@ contains
         character(*), intent(out) :: errmsg
         integer, intent(out) :: errflg
 
-        !$acc data present(zprecc, rucuten, rvcuten, rthcuten, rqvcuten, rqccuten, rqicuten)
+        !$acc data copyin(zprecc, rucuten, rvcuten, rthcuten, rqvcuten, rqccuten, rqicuten)
         call history_out_field('cu_ntiedtke_zprecc', zprecc)
         call history_out_field('cu_ntiedtke_rucuten', rucuten)
         call history_out_field('cu_ntiedtke_rvcuten', rvcuten)

@@ -179,15 +179,18 @@ contains
 
     ! The column work below runs on the device (OpenACC); the routines it
     ! calls find these arrays present. tropp_days and the scalars stay on
-    ! the host (the climatology's time weights are computed there).
-    !$acc data present(lat, pint, pmid, t, zi, zm, phis, tropp_p_loc, &
-    !$acc              tropLev, tropP, tropT, tropZ, &
+    ! the host (the climatology's time weights are computed there). The
+    ! clauses copy only when the caller keeps the arguments on the host;
+    ! hstobie_* are written only for TROP_ALG_HYBSTOB, so they are copied
+    ! both ways.
+    !$acc data copyin(lat, pint, pmid, t, zi, zm, phis, tropp_p_loc) &
+    !$acc      copyout(tropLev, tropP, tropT, tropZ, &
     !$acc              tropLev_twmo, tropP_twmo, tropT_twmo, tropZ_twmo, &
     !$acc              tropLev_clim, tropP_clim, tropT_clim, tropZ_clim, &
     !$acc              tropLev_hybstob, tropP_hybstob, tropT_hybstob, tropZ_hybstob, &
     !$acc              tropLev_cpp, tropP_cpp, tropT_cpp, tropZ_cpp, &
-    !$acc              tropLev_chem, tropP_chem, tropT_chem, tropZ_chem, &
-    !$acc              hstobie_trop, hstobie_linoz, hstobie_tropop)
+    !$acc              tropLev_chem, tropP_chem, tropT_chem, tropZ_chem) &
+    !$acc      copy(hstobie_trop, hstobie_linoz, hstobie_tropop)
 
     ! Obtain the primary output, which is TWMO + climate
     call find_with_backup( &

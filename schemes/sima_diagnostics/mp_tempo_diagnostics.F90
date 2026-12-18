@@ -77,7 +77,7 @@ contains
 
         ! Runs on the device: history_out_field accumulates device data in
         ! place (gpu-history-accumulate).
-        !$acc data present(rain, ice, snow, graupel, prcp, frozen_fraction, refl10cm, &
+        !$acc data copyin(rain, ice, snow, graupel, prcp, frozen_fraction, refl10cm, &
         !$acc              re_cloud, re_ice, re_snow)
         call history_out_field('mp_tempo_rain', rain)
         call history_out_field('mp_tempo_ice', ice)

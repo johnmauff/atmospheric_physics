@@ -136,6 +136,10 @@ contains
     ! Runs on the device: inputs are device-resident, the per-algorithm fields
     ! are device-only locals reused for each algorithm, and history_out_field
     ! accumulates device data in place (gpu-history-accumulate).
+    ! The outer region makes the arguments present for any cap (it copies only
+    ! when the caller keeps them on the host); the present region inside tells
+    ! the cap generator they are device data.
+    !$acc data copyin(zm, tropLev, tropZ, tropLev_twmo, tropLev_cpp, tropZ_cpp, tropLev_clim, tropZ_clim)
     !$acc data present(zm, tropLev, tropZ, tropLev_twmo, tropLev_cpp, tropZ_cpp, &
     !$acc              tropLev_clim, tropZ_clim) &
     !$acc      create(tropFound, tropDZ, tropPdf)
@@ -184,6 +188,7 @@ contains
     call history_out_field('hstobie_trop',   hstobie_trop)
     call history_out_field('hstobie_linoz',  hstobie_linoz)
     call history_out_field('hstobie_tropop', hstobie_tropop)
+    !$acc end data
     !$acc end data
 
   end subroutine tropopause_diagnostics_run

@@ -132,6 +132,11 @@ CONTAINS
       ! section of an input, or a flux array section). The flux arrays are
       ! only read through plain-array dummies (difference_at_level), not as
       ! components in a kernel (nvfortran "partially present").
+      ! The outer copyin makes the inputs present for any cap (it copies only
+      ! when the caller keeps them on the host); the inner present tells the
+      ! cap generator they are device data, as this scheme also uses them
+      ! outside the region.
+      !$acc data copyin(pint, p_trop, fnl, fcnl, qrl, qrlc)
       !$acc data present(pint, p_trop, fnl, fcnl, qrl, qrlc) &
       !$acc      create(qrl_cp, qrlc_cp, lwcf, fln200, fln200c, flnr)
 
@@ -189,6 +194,7 @@ CONTAINS
 
       ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
       !$acc wait
+      !$acc end data
       !$acc end data
 
       if (nbad > 0) then

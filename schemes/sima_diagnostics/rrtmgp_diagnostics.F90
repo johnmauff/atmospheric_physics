@@ -68,7 +68,7 @@ CONTAINS
 
       ! Compute heating rate for dtheta/dt (on the device; the history buffer
       ! accumulates the device copy)
-      !$acc data present(qrs, qrl, pmid) create(net_heating_rate)
+      !$acc data copyin(qrs, qrl, pmid) create(net_heating_rate)
       !$acc parallel loop collapse(2)
       do kdx = 1, pver
          do idx = 1, ncol

@@ -89,6 +89,10 @@ contains
       call history_out_field('EKGW', egwdffi_tot)
       ! Runs on the device: history_out_field accumulates device data in
       ! place (gpu-history-accumulate). Same arithmetic as before.
+      ! The outer region makes the arguments present for any cap (it copies only
+      ! when the caller keeps them on the host); the present region inside tells
+      ! the cap generator they are device data.
+      !$acc data copyin(tend_s, cpairv)
       !$acc data present(tend_s, cpairv) create(ttgw)
       !$acc parallel loop collapse(2)
       do k = 1, size(ttgw,2)
@@ -97,6 +101,7 @@ contains
          end do
       end do
       call history_out_field('TTGW', ttgw)
+      !$acc end data
       !$acc end data
       call history_out_field('UTGW_TOTAL', tend_u)
       call history_out_field('VTGW_TOTAL', tend_v)

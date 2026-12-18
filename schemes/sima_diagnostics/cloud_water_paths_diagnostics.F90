@@ -99,6 +99,10 @@ contains
 
       ! Runs on the device: history_out_field accumulates device data in
       ! place (gpu-history-accumulate). Same arithmetic and sum order as before.
+      ! The outer region makes the arguments present for any cap (it copies only
+      ! when the caller keeps them on the host); the present region inside tells
+      ! the cap generator they are device data.
+      !$acc data copyin(cld, iciwp, iclwp)
       !$acc data present(cld, iciwp, iclwp) &
       !$acc      create(gicewp, gliqwp, gwp, cwp, tgicewp, tgliqwp, tgwp)
 
@@ -142,6 +146,7 @@ contains
       call history_out_field('ICLDIWP',  iciwp)
       ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
       !$acc wait
+      !$acc end data
       !$acc end data
       call history_out_field('CLDFSNOW', cldfsnow)
       call history_out_field('CLDFGRAU', cldfgrau)

@@ -138,6 +138,10 @@ contains
     ! Calculate temperature tendency from specific heat flux [K s-1]
     ! Runs on the device: history_out_field accumulates device data in
     ! place (gpu-history-accumulate). Same arithmetic as before.
+    ! The outer region makes the arguments present for any cap (it copies only
+    ! when the caller keeps them on the host); the present region inside tells
+    ! the cap generator they are device data.
+    !$acc data copyin(cmfdt, cmfmc_sh)
     !$acc data present(cmfdt, cmfmc_sh) create(cmfdt_k, freqsh)
     !$acc parallel loop async collapse(2)
     do k = 1, size(cmfdt,2)
@@ -176,6 +180,7 @@ contains
     call history_out_field('FREQSH', freqsh)
     ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
     !$acc wait
+    !$acc end data
     !$acc end data
 
     call history_out_field('DQP',     qc_sh)
@@ -221,6 +226,10 @@ contains
     call history_out_field('CMFMC',   cmfmc)
     ! Runs on the device: history_out_field accumulates device data in
     ! place (gpu-history-accumulate). Same values as before.
+    ! The outer region makes the arguments present for any cap (it copies only
+    ! when the caller keeps them on the host); the present region inside tells
+    ! the cap generator they are device data.
+    !$acc data copyin(cnt, cnb)
     !$acc data present(cnt, cnb) create(cldtop, cldbot)
     !$acc parallel loop async
     do i = 1, size(cnt)
@@ -234,6 +243,7 @@ contains
     call history_out_field('CLDBOT',  cldbot)
     ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
     !$acc wait
+    !$acc end data
     !$acc end data
     call history_out_field('PCLDTOP', p_cnt)
     call history_out_field('PCLDBOT', p_cnb)

@@ -222,10 +222,11 @@ contains
     end if
 
     ! advance data in tracer_data to current time. In GPU builds tracer_data
-    ! interpolates on the device and leaves the field there. The present
+    ! interpolates on the device and leaves the field there. The data
     ! clauses here (in the entry point) also tell the cap generator that
-    ! these arguments are device data.
-    !$acc data present(pmid, pint, phis, zi)
+    ! these arguments are device data; they copy only when the caller keeps
+    ! the arguments on the host.
+    !$acc data copyin(pmid, pint, phis, zi)
     call advance_trcdata(tracer_data_fields, tracer_data_file, &
                          pmid, pint, phis, zi)
     !$acc end data
@@ -247,7 +248,7 @@ contains
 
     ! Convert to kg kg-1 (dry) into the constituent array, and to mol mol-1
     ! (dry) for the diagnostic output, on the device from tracer_data's field.
-    !$acc data present(t, pmiddry, constituents) create(ozone_vmr)
+    !$acc data copyin(t, pmiddry) copy(constituents) create(ozone_vmr)
     call convert_ozone(ncol, pver, size(tracer_data_fields(1)%data, 1), unit_kind, &
                        mwdry, boltz, tracer_data_fields(1)%data, t, pmiddry, &
                        id_o3, constituents, ozone_vmr)

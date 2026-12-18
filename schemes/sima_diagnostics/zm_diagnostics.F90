@@ -134,6 +134,10 @@ CONTAINS
       ! Runs on the device: inputs are device-resident, the scattered fields
       ! are device-only locals, and history_out_field accumulates device data
       ! in place (gpu-history-accumulate). Same arithmetic as before.
+      ! The outer region makes the arguments present for any cap (it copies only
+      ! when the caller keeps them on the host); the present region inside tells
+      ! the cap generator they are device data.
+      !$acc data copyin(ideep, mu, md, ps, pap, maxg, jt)
       !$acc data present(ideep, mu, md, ps, pap, maxg, jt) &
       !$acc      create(freqzm, pcont, pconb, mu_out, md_out)
 
@@ -219,6 +223,7 @@ CONTAINS
    ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
    !$acc wait
    !$acc end data
+      !$acc end data
 
    end subroutine zm_diagnostics_run
 

@@ -337,6 +337,39 @@ contains
     errcode = 0
     errmsg = ''
 
+    ! The clauses copy only when the caller keeps the arguments on the host (a cap without
+    ! OpenACC directives); with the xdsl_ccpp GPU cap they are present. Every output is
+    ! written in full (PUMAS levels, zero above).
+    !$acc data copyin(pumas_qcsinksum_rate1ord, pumas_airT_tend, pumas_airq_tend, &
+    !$acc             pumas_cldliq_tend, pumas_cldice_tend, pumas_numliq_tend, &
+    !$acc             pumas_numice_tend, pumas_rainliq_tend, pumas_snowice_tend, &
+    !$acc             pumas_numrain_tend, pumas_numsnow_tend, pumas_graupice_tend, &
+    !$acc             pumas_numgraup_tend, pumas_effc, pumas_effc_fn, pumas_effi, pumas_sadice, &
+    !$acc             pumas_sadsnow, pumas_prect, pumas_preci, pumas_prec_evap, &
+    !$acc             pumas_am_evap_st, pumas_prec_prod, pumas_cmeice, pumas_deffi, &
+    !$acc             pumas_pgamrad, pumas_lamcrad, pumas_snowice_in_prec, &
+    !$acc             pumas_scaled_diam_snow, pumas_graupice_in_prec, &
+    !$acc             pumas_numgraup_vol_in_prec, pumas_scaled_diam_graup, pumas_lflx, &
+    !$acc             pumas_iflx, pumas_gflx, pumas_rflx, pumas_sflx, pumas_rainliq_in_prec, &
+    !$acc             pumas_reff_rain, pumas_reff_snow, pumas_reff_grau, &
+    !$acc             pumas_numrain_vol_in_prec, pumas_numsnow_vol_in_prec, pumas_refl, &
+    !$acc             pumas_arefl, pumas_areflz, pumas_frefl, pumas_csrfl, pumas_acsrfl, &
+    !$acc             pumas_fcsrfl, pumas_refl10cm, pumas_reflz10cm, pumas_rercld, pumas_ncai, &
+    !$acc             pumas_ncal, pumas_rainliq, pumas_snowice, pumas_numrain_vol, &
+    !$acc             pumas_numsnow_vol, pumas_diam_rain, pumas_diam_snow, pumas_graupice, &
+    !$acc             pumas_numgraup_vol, pumas_diam_graup, pumas_freq_graup, pumas_freq_snow, &
+    !$acc             pumas_freq_rain, pumas_frac_ice, pumas_frac_cldliq_tend, pumas_rain_evap) &
+    !$acc      copyout(qcsinksum_rate1ord, airT_tend, airq_tend, cldliq_tend, cldice_tend, &
+    !$acc              numliq_tend, numice_tend, rainliq_tend, snowice_tend, numrain_tend, &
+    !$acc              numsnow_tend, graupice_tend, numgraup_tend, effc, effc_fn, effi, sadice, &
+    !$acc              sadsnow, prect, preci, prec_evap, am_evap_st, prec_prod, cmeice, deffi, &
+    !$acc              pgamrad, lamcrad, snowice_in_prec, scaled_diam_snow, graupice_in_prec, &
+    !$acc              numgraup_vol_in_prec, scaled_diam_graup, lflx, iflx, gflx, rflx, sflx, &
+    !$acc              rainliq_in_prec, reff_rain, reff_snow, reff_grau, numrain_vol_in_prec, &
+    !$acc              numsnow_vol_in_prec, refl, arefl, areflz, frefl, csrfl, acsrfl, fcsrfl, &
+    !$acc              refl10cm, reflz10cm, rercld, ncai, ncal, rainliq, snowice, numrain_vol, &
+    !$acc              numsnow_vol, diam_rain, diam_snow, graupice, numgraup_vol, diam_graup, &
+    !$acc              freq_graup, freq_snow, freq_rain, frac_ice, frac_cldliq_tend, rain_evap)
     ! Whole-array copies out of the PUMAS arrays and zeroing above the top
     ! level: one kernel each; the arrays get OpenACC's implicit
     ! present-or-copy.
@@ -484,6 +517,7 @@ contains
     frac_cldliq_tend(:,:trop_cloud_top_lev-1)     = 0._kind_phys
     rain_evap(:,:trop_cloud_top_lev-1)            = 0._kind_phys
     !$acc end kernels
+    !$acc end data
 
   end subroutine micro_pumas_ccpp_dimensions_post_run
 

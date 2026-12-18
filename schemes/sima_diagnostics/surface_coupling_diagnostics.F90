@@ -91,6 +91,10 @@ contains
 
     ! Runs on the device: history_out_field accumulates device data in
     ! place (gpu-history-accumulate). Same arithmetic as before.
+    ! The outer region makes the arguments present for any cap (it copies only
+    ! when the caller keeps them on the host); the present region inside tells
+    ! the cap generator they are device data.
+    !$acc data copyin(prec_dp, prec_sh, snow_dp, snow_sh, prec_str)
     !$acc data present(prec_dp, prec_sh, snow_dp, snow_sh, prec_str) &
     !$acc      create(precc, precsc, prect)
     !$acc parallel loop
@@ -104,6 +108,7 @@ contains
     call history_out_field('PRECL',  prec_str)
     call history_out_field('PRECT',  prect)
     call history_out_field('PRECSC', precsc)
+    !$acc end data
     !$acc end data
     call history_out_field('PRECSL', snow_str)
 

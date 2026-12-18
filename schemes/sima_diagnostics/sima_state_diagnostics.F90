@@ -245,6 +245,11 @@ contains
          ! Runs on the device: history_out_field accumulates device data
          ! in place (gpu-history-accumulate). Same sum order as before.
          iq = wv_idx   ! local copy: no module variable in device code
+         ! The outer copyin makes the inputs present for any cap (it copies only
+         ! when the caller keeps them on the host); the inner present tells the
+         ! cap generator they are device data, as this scheme also uses them
+         ! outside the region.
+         !$acc data copyin(const_array, pdel)
          !$acc data present(const_array, pdel) create(tmq)
          !$acc parallel loop
          do i = 1, size(pdel, 1)
@@ -256,6 +261,7 @@ contains
             tmq(i) = tmq(i) / gravit
          end do
          call history_out_field('TMQ', tmq)
+         !$acc end data
          !$acc end data
       end if
 

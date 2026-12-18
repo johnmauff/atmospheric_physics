@@ -60,6 +60,10 @@ CONTAINS
 
       ! Runs on the device: history_out_field accumulates device data in
       ! place (gpu-history-accumulate). Same arithmetic as before.
+      ! The outer region makes the arguments present for any cap (it copies only
+      ! when the caller keeps them on the host); the present region inside tells
+      ! the cap generator they are device data.
+      !$acc data copyin(seten)
       !$acc data present(seten) create(ftem)
       !$acc parallel loop collapse(2)
       do k = 1, pver
@@ -68,6 +72,7 @@ CONTAINS
          end do
       end do
       call history_out_field('ZMMTT', ftem)
+      !$acc end data
       !$acc end data
 
    end subroutine zm_momtran_tendency_diagnostics_run

@@ -238,6 +238,10 @@ contains
       ! Derived diagnostics -- mass mixing ratio for stratiform or convective cloud liquid / cloud ice
       ! Computed on the device into device-only locals; history_out_field
       ! accumulates device data in place (gpu-history-accumulate).
+      ! The outer region makes the arguments present for any cap (it copies only
+      ! when the caller keeps them on the host); the present region inside tells
+      ! the cap generator they are device data.
+      !$acc data copyin(cloud, concld, cldliq, cldice)
       !$acc data present(cloud, concld, cldliq, cldice) &
       !$acc      create(cldliqstr, cldicestr, cldliqcon, cldicecon)
       !$acc parallel loop collapse(2)
@@ -265,6 +269,7 @@ contains
 
       call history_out_field('CLDLIQSTR', cldliqstr)
       call history_out_field('CLDICESTR', cldicestr)
+      !$acc end data
       !$acc end data
 
    end subroutine rk_stratiform_prognostic_cloud_water_tendencies_diagnostics_run
@@ -312,6 +317,10 @@ contains
       ! needs updated cloud fraction
       ! Runs on the device: history_out_field accumulates device data in
       ! place (gpu-history-accumulate). Same arithmetic as before.
+      ! The outer region makes the arguments present for any cap (it copies only
+      ! when the caller keeps them on the host); the present region inside tells
+      ! the cap generator they are device data.
+      !$acc data copyin(cldice, cldliq, pmid, t, rhcloud)
       !$acc data present(cldice, cldliq, pmid, t, rhcloud) &
       !$acc      create(iwc, lwc, icimr, icwmr)
       !$acc parallel loop collapse(2)
@@ -328,6 +337,7 @@ contains
       call history_out_field('LWC', lwc)
       call history_out_field('ICIMR', icimr)
       call history_out_field('ICWMR', icwmr)
+      !$acc end data
       !$acc end data
 
       ! Cloud optical properties

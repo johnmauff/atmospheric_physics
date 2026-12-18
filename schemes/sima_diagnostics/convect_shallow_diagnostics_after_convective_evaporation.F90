@@ -100,6 +100,10 @@ contains
     ! (converted from J kg-1 s-1 to K s-1)
     ! Runs on the device: history_out_field accumulates device data in
     ! place (gpu-history-accumulate). Same arithmetic as before.
+    ! The outer region makes the arguments present for any cap (it copies only
+    ! when the caller keeps them on the host); the present region inside tells
+    ! the cap generator they are device data.
+    !$acc data copyin(tend_s, tend_s_snwprd, tend_s_snwevmlt)
     !$acc data present(tend_s, tend_s_snwprd, tend_s_snwevmlt) create(ftem)
     !$acc parallel loop async collapse(2)
     do k = 1, size(ftem,2)
@@ -130,6 +134,7 @@ contains
     call history_out_field('HKEIHEAT', tend_s)
     ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
     !$acc wait
+    !$acc end data
     !$acc end data
     call history_out_field('EVAPQCM',  tend_q)
     call history_out_field('PRECSH',   precc)

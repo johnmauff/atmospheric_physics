@@ -262,7 +262,7 @@ contains
       ! sums are sequential loops over levels (and bands) in the order of
       ! the former sum() intrinsics. rad_aer_diag_out (aerosol_mmr_host) also
       ! runs on the device, on the constituents and pdeldry mapped here.
-      !$acc data present(aer_tau, aer_tau_w, aer_lw_abs, pmid, t, troplev,    &
+      !$acc data copyin(aer_tau, aer_tau_w, aer_lw_abs, pmid, t, troplev,    &
       !$acc              idxnite, dustaod, sulfaod, bcaod, pomaod, soaaod,      &
       !$acc              ssltaod, aodabsbc, burdendust, burdenso4, burdenbc,    &
       !$acc              burdenpom, burdensoa, burdenseasalt, ssavis, aodvis,   &

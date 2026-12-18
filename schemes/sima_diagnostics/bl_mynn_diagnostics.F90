@@ -212,7 +212,7 @@ contains
         character(*), intent(out) :: errmsg
         integer, intent(out) :: errflg
 
-        !$acc data present(qke, qke_adv, tsq, qsq, cov, pblh, el_pbl, sh, sm, &
+        !$acc data copyin(qke, qke_adv, tsq, qsq, cov, pblh, el_pbl, sh, sm, &
         !$acc              qc_bl, qi_bl, cldfra_bl, edmf_a, edmf_w, &
         !$acc              edmf_qt, edmf_thl, edmf_ent, edmf_qc, sub_thl, sub_sqv, &
         !$acc              det_thl, det_sqv, edmf_a_dd, edmf_w_dd, &

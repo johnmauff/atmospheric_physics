@@ -247,6 +247,10 @@ contains
       ! Everything below runs on the device: inputs are device-resident, the
       ! local diagnostics are device-only, and history_out_field accumulates
       ! device data in place (gpu-history-accumulate).
+      ! The outer region makes the arguments present for any cap (it copies only
+      ! when the caller keeps them on the host); the present region inside tells
+      ! the cap generator they are device data.
+      !$acc data copyin(pmid, pint, zi, zm, kvh, kvm, cgh, cgs, cam_in_shf, cam_in_cflx, tautotx, tautoty, t0, q0, s0, u0, v0, q1, s1, u1, v1, dtk, tend_s, tend_u, tend_v, tend_q)
       !$acc data present(pmid, pint, zi, zm, kvh, kvm, cgh, cgs, cam_in_shf, &
       !$acc              cam_in_cflx, tautotx, tautoty, t0, q0, s0, u0, v0, q1, s1, &
       !$acc              u1, v1, dtk, tend_s, tend_u, tend_v, tend_q) &
@@ -444,6 +448,7 @@ contains
       call history_out_field('DTV',   dtv)
       ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
       !$acc wait
+      !$acc end data
       !$acc end data
 
   end subroutine vertical_diffusion_tendencies_diagnostics_run

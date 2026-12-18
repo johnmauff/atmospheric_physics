@@ -75,7 +75,7 @@ contains
 
         ! Runs on the device: history_out_field accumulates device data in
         ! place (gpu-history-accumulate).
-        !$acc data present(lh, hfx, qfx, cd, cda, ck, cka, q2, t2, th2, u10, v10, &
+        !$acc data copyin(lh, hfx, qfx, cd, cda, ck, cka, q2, t2, th2, u10, v10, &
         !$acc              ustm, wstar, qstar)
         call history_out_field('sf_mynn_lh', lh)
         call history_out_field('sf_mynn_hfx', hfx)

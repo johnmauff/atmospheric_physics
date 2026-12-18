@@ -70,6 +70,10 @@ contains
 
       ! Runs on the device: history_out_field accumulates device data in
       ! place (gpu-history-accumulate). Same arithmetic as before.
+      ! The outer region makes the arguments present for any cap (it copies only
+      ! when the caller keeps them on the host); the present region inside tells
+      ! the cap generator they are device data.
+      !$acc data copyin(sfliq, snow_sed)
       !$acc data present(sfliq, snow_sed) create(prec_sed, rain_sed)
 
       ! repeat computation of prec_sed here for diagnostics [m s-1]
@@ -93,6 +97,7 @@ contains
       call history_out_field('RAINSED', rain_sed) ! convert from kg m-2 s-1 to m s-1 (precip units) for output
       ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
       !$acc wait
+      !$acc end data
       !$acc end data
 
    end subroutine cloud_particle_sedimentation_diagnostics_run

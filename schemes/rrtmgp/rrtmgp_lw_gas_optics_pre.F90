@@ -59,7 +59,7 @@ contains
 
     ! gas_vmr is computed on the device, where set_vmr copies it into
     ! gas_concs (RRTMGP keeps the concentrations on the device).
-    !$acc data create(mmr, gas_vmr)
+    !$acc data copyin(rad_const_array, pmid, pint) create(mmr, gas_vmr)
 
     do gas_idx = 1, nradgas
 

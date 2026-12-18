@@ -76,6 +76,10 @@ contains
 
       ! Partition each column into maximally-overlapped regions of
       ! contiguous cloudy layers, then collapse to cover diagnostics.
+      ! The outer region makes the arguments present for any cap (it copies only
+      ! when the caller keeps them on the host); the present region inside tells
+      ! the cap generator they are device data.
+      !$acc data copyin(pint, pmid, cld)
       !$acc data present(pint, pmid, cld) &
       !$acc      create(nmxrgn, pmxrgn, cldtot, cldlow, cldmed, cldhgh)
       call cldovrlap(ncol, pver, pverp, pint, cld, nmxrgn, pmxrgn)
@@ -86,6 +90,7 @@ contains
       call history_out_field('CLDLOW', cldlow)
       call history_out_field('CLDMED', cldmed)
       call history_out_field('CLDHGH', cldhgh)
+      !$acc end data
       !$acc end data
 
    end subroutine cloud_cover_diagnostics_run

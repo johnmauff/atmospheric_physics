@@ -58,6 +58,10 @@ CONTAINS
 
       ! Runs on the device: history_out_field accumulates device data in
       ! place (gpu-history-accumulate). Same arithmetic as before.
+      ! The outer region makes the arguments present for any cap (it copies only
+      ! when the caller keeps them on the host); the present region inside tells
+      ! the cap generator they are device data.
+      !$acc data copyin(heat)
       !$acc data present(heat) create(ftem)
       !$acc parallel loop collapse(2)
       do k = 1, pver
@@ -66,6 +70,7 @@ CONTAINS
          end do
       end do
       call history_out_field('ZMDT    ', ftem)
+      !$acc end data
       !$acc end data
       call history_out_field('ZMDQ    ', qtnd)
 

@@ -34,7 +34,7 @@ contains
 
         ! Runs on the device: history_out_field accumulates device data in
         ! place (gpu-history-accumulate).
-        !$acc data present(cldfra)
+        !$acc data copyin(cldfra)
         call history_out_field('cldfra_xu_randall', cldfra)
         !$acc end data
 

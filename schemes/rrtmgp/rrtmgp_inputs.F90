@@ -135,6 +135,16 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
      !
      ! These conditions are generally only satisfied in a non-MPAS MT configuration
      !------------------------------------------------------------------------------
+     ! The kernels below run on the device. The clauses copy only when the
+     ! caller keeps the arguments on the host; the daylight arrays and the
+     ! albedos are written for the first nday columns only, so they are
+     ! copied both ways.
+     !$acc data copyin(pint, pmid, t, lwup, idxday, coszrs, asdir, asdif, aldir, aldif, &
+     !$acc             cld, cldfsnow, cldfgrau) &
+     !$acc      copy(t_sfc, emis_sfc, cldfprime, t_day, pmid_day, pint_day, coszrs_day, &
+     !$acc           alb_dir, alb_dif) &
+     !$acc      copyout(t_rad, pmid_rad, pint_rad)
+
      ltrick_rrtmgp = .false.
      if (trick_rrtmgp .and. (nlay==pverp)) then
         ! minval(pint(:,1)) and minval(pint(:,2)), on the device (min is exact
@@ -355,6 +365,7 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
 
      ! OpenACC: kernels above on the async queue; wait before the RTE-RRTMGP object setup (synchronous queue)
      !$acc wait
+     !$acc end data
      ! If no daylight columns, can't create empty RRTMGP objects
      if (dosw .and. nday > 0) then
         ! Initialize object for gas concentrations.
