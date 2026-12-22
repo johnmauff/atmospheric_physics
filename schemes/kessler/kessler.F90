@@ -173,6 +173,8 @@ CONTAINS
       !------------------------------------------------
       !   Begin calculation
       !------------------------------------------------
+      ! Copy the arguments in (present-or-copy: no transfer when the cap keeps them on the device)
+      !$acc data copyin(cpair, rair, pk, rho, z) copy(qc, qr, qv, theta) copyout(precl, relhum)
       !$acc parallel loop gang vector present(cpair,rair,pk,rho,qc,qr,qv,theta,z,precl) &
       !$acc private(r,rhalf,pc,sed,velqr) default(present) reduction(min:dt0)
       do col =1,ncol
@@ -319,6 +321,7 @@ CONTAINS
       enddo
 
       end do ! column loop
+      !$acc end data
 
       !print *,'iteration Cnt: ',iterCnt
 

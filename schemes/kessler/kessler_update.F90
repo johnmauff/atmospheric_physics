@@ -84,6 +84,8 @@ CONTAINS
       errflg = 0
 
       ! Back out tendencies from updated fields
+      ! Copy the arguments in (present-or-copy: no transfer when the cap keeps them on the device)
+      !$acc data copyin(theta, exner, temp_prev) copy(ttend_t)
       !$acc parallel loop collapse(2) present(theta, exner, temp_prev, ttend_t)
       do klev = 1, nz
          do i=1,ncol
@@ -91,6 +93,7 @@ CONTAINS
                + ((theta(i,klev) * exner(i,klev) - temp_prev(i,klev)) / dt)
          enddo
       end do
+      !$acc end data
 
    end subroutine kessler_update_run
 
@@ -117,6 +120,8 @@ CONTAINS
       errmsg = ''
       errflg = 0
 
+      ! Copy the arguments in (present-or-copy: no transfer when the cap keeps them on the device)
+      !$acc data copyin(cpair, temp, zm, phis) copyout(st_energy)
       !$acc parallel loop collapse(2) present(cpair, temp, zm, phis, st_energy)
       do klev = 1, nz
          do i=1,ncol
@@ -124,6 +129,7 @@ CONTAINS
               phis(i)
          enddo
       end do
+      !$acc end data
 
    end subroutine kessler_update_timestep_final
 
