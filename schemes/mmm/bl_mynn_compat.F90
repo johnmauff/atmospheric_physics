@@ -432,8 +432,14 @@ contains
         !$acc   rqiblten_f, rqsblten_f, rqncblten_f, rqniblten_f, rqnwfablten_f, rqnifablten_f, &
         !$acc   rqnbcablten_f, rqozblten_f, w_f)
 
-        ! intent(out) arrays the flip reads (exch_h, ..., qdiss: bl_mynn_run leaves some of them
-        ! unwritten) start from the host values: copy, not copyout
+        ! qnwfa, qnifa and qnbca can be sections of the constituent array (they are in
+        ! CAM-SIMA). Map the whole array first, so that with a cap that keeps nothing on the
+        ! device the sections are found present rather than mapped on their own (which makes
+        ! constituents "partially present"). With a resident constituent array this moves nothing.
+        !$acc data copyin(constituents)
+        ! intent(out) arrays the flip reads (qke, ..., qdiss: bl_mynn_run leaves some of them
+        ! unwritten) start from the host values: copy, not copyout. exch_h and exch_m are
+        ! written in full by bl_mynn_run, so the flip does not read them: copyout
         !$acc data copyin(dz, dx, znt, u, v, w, th, sqv_dry, sqc_dry, sqi_dry, sqs_dry, qnc, qni, &
         !$acc        qnwfa, qnifa, qnbca, constituents, p, exner, rho, tt, xland, ts, qsfc, ps, ust, &
         !$acc        ch, hfx, qfx, rmol, wspd, uoce, voce, pattern_spp_pbl, rthraten) &
@@ -442,8 +448,8 @@ contains
         !$acc           rqnifablten, rqnbcablten, rqozblten, pblh, el_pbl, sh, sm, qc_bl, qi_bl, &
         !$acc           cldfra_bl, edmf_a, edmf_w, edmf_qt, edmf_thl, edmf_ent, edmf_qc, sub_thl, &
         !$acc           sub_sqv, det_thl, det_sqv, edmf_a_dd, edmf_w_dd, edmf_qt_dd, edmf_thl_dd, &
-        !$acc           edmf_ent_dd, edmf_qc_dd, exch_h, exch_m, dqke, qwt, qshear, qbuoy, qdiss) &
-        !$acc      copyout(maxwidth, maxmf, ztop_plume) &
+        !$acc           edmf_ent_dd, edmf_qc_dd, dqke, qwt, qshear, qbuoy, qdiss) &
+        !$acc      copyout(maxwidth, maxmf, ztop_plume, exch_h, exch_m) &
         !$acc      create(sqv, sqc, sqi, sqs, qozone)
 
         !$acc parallel loop gang vector collapse(2) default(present)
@@ -487,8 +493,6 @@ contains
                 tsq_f(i, k) = tsq(i, nz + 1 - k)
                 qsq_f(i, k) = qsq(i, nz + 1 - k)
                 cov_f(i, k) = cov(i, nz + 1 - k)
-                exch_h_f(i, k) = exch_h(i, nz + 1 - k)
-                exch_m_f(i, k) = exch_m(i, nz + 1 - k)
                 el_pbl_f(i, k) = el_pbl(i, nz + 1 - k)
                 dqke_f(i, k) = dqke(i, nz + 1 - k)
                 qwt_f(i, k) = qwt(i, nz + 1 - k)
@@ -650,6 +654,7 @@ contains
                 if (ktop_plume(i) > 0) ktop_plume(i) = kte - ktop_plume(i) + 1
             end do
         end if
+        !$acc end data
         !$acc end data
         !$acc exit data delete(dz_f, u_f, v_f, th_f, sqv_f, sqc_f, sqi_f, sqs_f, qnc_f, qni_f, qnwfa_f, &
         !$acc   qnifa_f, qnbca_f, qozone_f, p_f, exner_f, rho_f, tt_f, pattern_spp_pbl_f, rthraten_f, &
