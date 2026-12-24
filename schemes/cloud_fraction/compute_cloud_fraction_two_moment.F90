@@ -18,7 +18,7 @@ module compute_cloud_fraction_two_moment
   ! read from the above init phase.
   public :: astG_PDF_single, astG_PDF
   public :: astG_RHU_single, astG_RHU
-  public :: aist_single, aist_vector
+  public :: aist_single, aist_vector, aist_point
 
   !REMOVECAM: this public parameter is used by CAM code and this public declaration can be removed
   ! after CAM is retired and all code that uses this parameter is migrated to receive this via
@@ -72,6 +72,10 @@ module compute_cloud_fraction_two_moment
   logical         :: do_avg_aist_algs
   real(kind_phys) :: rair              ! Gas constant of dry air [J kg-1 K-1]
 
+  ! Device copies for the routines called from GPU kernels (park_macrophysics)
+  !$acc declare create(premit, premib, iceopt, icecrit, qist_min, qist_max)
+  !$acc declare create(do_subgrid_growth, do_avg_aist_algs, rair)
+
 contains
 
 !> \section arg_table_compute_cloud_fraction_two_moment_init Argument Table
@@ -113,6 +117,8 @@ contains
     do_subgrid_growth = do_subgrid_growth_in
     do_avg_aist_algs = do_avg_aist_algs_in
     rair = rair_in
+    !$acc update device(premit, premib, iceopt, icecrit, qist_min, qist_max)
+    !$acc update device(do_subgrid_growth, do_avg_aist_algs, rair)
 
     if (amIRoot) then
       write (iulog, *) 'compute_cloud_fraction_two_moment_init parameters:'
@@ -129,11 +135,13 @@ contains
   end subroutine compute_cloud_fraction_two_moment_init
 
   pure elemental logical function is_land(landfrac)
+    !$acc routine seq
     real(kind_phys), intent(in) :: landfrac
     is_land = nint(landfrac) == 1
   end function is_land
 
   pure subroutine astG_PDF_single(U, p, qv, landfrac, snowh, a, Ga, rhminl, rhminl_adj_land, rhminh, orhmin)
+    !$acc routine seq
     ! ---------------------------------------------------------
     ! Compute 'stratus fraction(a)' and Gs=(dU/da) from the
     ! analytical formulation of triangular PDF.
@@ -376,6 +384,7 @@ contains
   end subroutine astG_PDF
 
   pure subroutine astG_RHU_single(U, p, qv, landfrac, snowh, a, Ga, rhminl, rhminl_adj_land, rhminh, orhmin)
+    !$acc routine seq
 
     ! ---------------------------------------------------------
     ! Compute 'stratus fraction(a)' and Gs=(dU/da) from the
@@ -550,6 +559,7 @@ contains
   subroutine aist_single(qv, T, p, qi, landfrac, snowh, aist, &
                          rhmaxi, rhmini, rhminl, rhminl_adj_land, rhminh, &
                          qsatfac_out)
+    !$acc routine seq
 
     ! ------------------------------------------
     ! Compute non-physical ice stratus fraction
@@ -711,8 +721,6 @@ contains
     ! Compute non-physical ice stratus fraction
     ! ------------------------------------------
 
-    use wv_saturation, only: qsat_water, svp_water_vect, svp_ice_vect
-
     real(kind_phys), intent(in)  :: qv_in(:)              ! Grid-mean water vapor [kg kg-1]
     real(kind_phys), intent(in)  :: T_in(:)               ! Temperature
     real(kind_phys), intent(in)  :: p_in(:)               ! Pressure [Pa]
@@ -731,6 +739,53 @@ contains
     real(kind_phys), intent(in)  :: rhminh_in(:)          ! Critical relative humidity for high-level liquid stratus
     real(kind_phys), optional, intent(out) :: qsatfac_out(:) ! Subgrid scaling factor for qsat
 
+    integer         :: i
+
+    if (present(qsatfac_out)) qsatfac_out = 1.0_kind_phys
+
+    aist_out(:) = 0._kind_phys
+
+    do i = 1, ncol
+      if (present(qsatfac_out)) then
+        call aist_point(qv_in(i), T_in(i), p_in(i), qi_in(i), ni_in(i), landfrac_in(i), snowh_in(i), &
+                        aist_out(i), rhmaxi_in(i), rhmini_in(i), rhminl_in(i), rhminl_adj_land_in(i), &
+                        rhminh_in(i), qsatfac_out(i))
+      else
+        call aist_point(qv_in(i), T_in(i), p_in(i), qi_in(i), ni_in(i), landfrac_in(i), snowh_in(i), &
+                        aist_out(i), rhmaxi_in(i), rhmini_in(i), rhminl_in(i), rhminl_adj_land_in(i), &
+                        rhminh_in(i))
+      end if
+    end do
+
+  end subroutine aist_vector
+
+  ! One point of aist_vector (all ice cloud options, iceopt 1-6), callable from
+  ! GPU kernels. Same arithmetic as the vector form: qsat_water, svp_water and
+  ! svp_ice evaluate the same expressions as their vector versions.
+  subroutine aist_point(qv, T, p, qi, ni, landfrac, snowh, aist_out, &
+                        rhmaxi, rhmini, rhminl, rhminl_adj_land, rhminh, &
+                        qsatfac_out)
+    !$acc routine seq
+
+    use wv_saturation, only: qsat_water, svp_water, svp_ice
+
+    real(kind_phys), intent(in)  :: qv              ! Grid-mean water vapor [kg kg-1]
+    real(kind_phys), intent(in)  :: T               ! Temperature
+    real(kind_phys), intent(in)  :: p               ! Pressure [Pa]
+    real(kind_phys), intent(in)  :: qi              ! Grid-mean ice water content [kg kg-1]
+    real(kind_phys), intent(in)  :: ni              ! Grid-mean ice water number concentration [# kg-1]
+    real(kind_phys), intent(in)  :: landfrac        ! Land fraction
+    real(kind_phys), intent(in)  :: snowh           ! Snow depth (liquid water equivalent)
+
+    real(kind_phys), intent(out) :: aist_out        ! Non-physical ice stratus fraction ( 0<= aist <= 1 )
+
+    real(kind_phys), intent(in)  :: rhmaxi
+    real(kind_phys), intent(in)  :: rhmini          ! Critical relative humidity for ice stratus
+    real(kind_phys), intent(in)  :: rhminl          ! Critical relative humidity for low-level liquid stratus
+    real(kind_phys), intent(in)  :: rhminl_adj_land ! Adjustment drop of rhminl over the land
+    real(kind_phys), intent(in)  :: rhminh          ! Critical relative humidity for high-level liquid stratus
+    real(kind_phys), optional, intent(out) :: qsatfac_out ! Subgrid scaling factor for qsat
+
     ! Local variables
 
     real(kind_phys) :: aist                            ! Non-physical ice stratus fraction ( 0<= aist <= 1 )
@@ -741,11 +796,11 @@ contains
     real(kind_phys) :: ttmp                            ! Limited temperature
     real(kind_phys) :: icicval                         ! Empirical IWC value [ kg kg-1 ]
     real(kind_phys) :: rho                             ! Local air density
-    real(kind_phys) :: esl(ncol)                       ! Liq sat vapor pressure
-    real(kind_phys) :: esi(ncol)                       ! Ice sat vapor pressure
+    real(kind_phys) :: esl                             ! Liq sat vapor pressure
+    real(kind_phys) :: esi                             ! Ice sat vapor pressure
     real(kind_phys) :: ncf, phi                        ! Wilson and Ballard parameters
-    real(kind_phys) :: esat_in(ncol)
-    real(kind_phys) :: qsat_in(ncol)
+    real(kind_phys) :: esat_in
+    real(kind_phys) :: qsat_in
 
     real(kind_phys) :: rhi                             ! grid box averaged relative humidity over ice
     real(kind_phys) :: icimr                           ! in cloud ice mixing ratio
@@ -760,147 +815,137 @@ contains
     real(kind_phys), parameter :: heymsfield_b = 0.0533110_kind_phys
     real(kind_phys), parameter :: heymsfield_c = 0.3493813_kind_phys
 
-    integer         :: i
-
-
     if (present(qsatfac_out)) qsatfac_out = 1.0_kind_phys
 
     ! ---------------- !
     ! Main computation !
     ! ---------------- !
 
-    aist_out(:) = 0._kind_phys
-    esat_in(:) = 0._kind_phys
-    qsat_in(:) = 0._kind_phys
+    call qsat_water(T, p, esat_in, qsat_in)
+    esl = svp_water(T)
+    esi = svp_ice(T)
 
-    call qsat_water(T_in(1:ncol), p_in(1:ncol), esat_in(1:ncol), qsat_in(1:ncol), ncol)
-    call svp_water_vect(T_in(1:ncol), esl(1:ncol), ncol)
-    call svp_ice_vect(T_in(1:ncol), esi(1:ncol), ncol)
-
-    do i = 1, ncol
-
-      if (iceopt < 3) then
-        if (iceopt == 1) then
-          ttmp = max(195._kind_phys, min(T_in(i), 253._kind_phys)) - 273.16_kind_phys
-          icicval = wang_sassen_a + wang_sassen_b*ttmp + wang_sassen_c*ttmp**2._kind_phys
-          rho = p_in(i)/(rair*T_in(i))
-          icicval = icicval*1.e-6_kind_phys/rho
+    if (iceopt < 3) then
+      if (iceopt == 1) then
+        ttmp = max(195._kind_phys, min(T, 253._kind_phys)) - 273.16_kind_phys
+        icicval = wang_sassen_a + wang_sassen_b*ttmp + wang_sassen_c*ttmp**2._kind_phys
+        rho = p/(rair*T)
+        icicval = icicval*1.e-6_kind_phys/rho
+      else
+        ttmp = max(190._kind_phys, min(T, 273.16_kind_phys))
+        icicval = 10._kind_phys**(schiller_a*schiller_b**ttmp + schiller_c)
+        icicval = icicval*1.e-6_kind_phys*18._kind_phys/28.97_kind_phys
+      end if
+      aist = max(0._kind_phys, min(qi/icicval, 1._kind_phys))
+    elseif (iceopt == 3) then
+      aist = 1._kind_phys - exp(-wood_field_Kc*qi/(qsat_in*(esi/esl)))
+      aist = max(0._kind_phys, min(aist, 1._kind_phys))
+    elseif (iceopt == 4) then
+      if (p >= premib) then
+        if (is_land(landfrac) .and. (snowh <= 0.000001_kind_phys)) then
+          rhmin = rhminl - rhminl_adj_land
         else
-          ttmp = max(190._kind_phys, min(T_in(i), 273.16_kind_phys))
-          icicval = 10._kind_phys**(schiller_a*schiller_b**ttmp + schiller_c)
-          icicval = icicval*1.e-6_kind_phys*18._kind_phys/28.97_kind_phys
+          rhmin = rhminl
         end if
-        aist = max(0._kind_phys, min(qi_in(i)/icicval, 1._kind_phys))
-      elseif (iceopt == 3) then
-        aist = 1._kind_phys - exp(-wood_field_Kc*qi_in(i)/(qsat_in(i)*(esi(i)/esl(i))))
-        aist = max(0._kind_phys, min(aist, 1._kind_phys))
-      elseif (iceopt == 4) then
-        if (p_in(i) >= premib) then
-          if (is_land(landfrac_in(i)) .and. (snowh_in(i) <= 0.000001_kind_phys)) then
-            rhmin = rhminl_in(i) - rhminl_adj_land_in(i)
-          else
-            rhmin = rhminl_in(i)
-          end if
-        elseif (p_in(i) < premit) then
-          rhmin = rhminh_in(i)
+      elseif (p < premit) then
+        rhmin = rhminh
+      else
+        rhwght = (premib - (max(p, premit)))/(premib - premit)
+        rhmin = rhminh*rhwght + rhminl*(1.0_kind_phys - rhwght)
+      end if
+      ncf = qi/((1._kind_phys - icecrit)*qsat_in)
+      if (ncf <= 0._kind_phys) then
+        aist = 0._kind_phys
+      elseif (ncf > 0._kind_phys .and. ncf <= 1._kind_phys/6._kind_phys) then
+        aist = 0.5_kind_phys*(6._kind_phys*ncf)**(2._kind_phys/3._kind_phys)
+      elseif (ncf > 1._kind_phys/6._kind_phys .and. ncf < 1._kind_phys) then
+       phi = (acos(3._kind_phys*(1._kind_phys-ncf)/2._kind_phys**(3._kind_phys/2._kind_phys))+&
+             4._kind_phys*3.1415927_kind_phys)/3._kind_phys
+        aist = (1._kind_phys - 4._kind_phys*cos(phi)*cos(phi))
+      else
+        aist = 1._kind_phys
+      end if
+      aist = max(0._kind_phys, min(aist, 1._kind_phys))
+    elseif (iceopt == 5) then
+      ! set rh ice cloud fraction
+      rhi = (qv + qi)/qsat_in*(esl/esi)
+      if (rhmaxi == rhmini) then
+        if (rhi > rhmini) then
+          rhdif = 1._kind_phys
         else
-          rhwght = (premib - (max(p_in(i), premit)))/(premib - premit)
-          rhmin = rhminh_in(i)*rhwght + rhminl_in(i)*(1.0_kind_phys - rhwght)
+          rhdif = 0._kind_phys
         end if
-        ncf = qi_in(i)/((1._kind_phys - icecrit)*qsat_in(i))
-        if (ncf <= 0._kind_phys) then
-          aist = 0._kind_phys
-        elseif (ncf > 0._kind_phys .and. ncf <= 1._kind_phys/6._kind_phys) then
-          aist = 0.5_kind_phys*(6._kind_phys*ncf)**(2._kind_phys/3._kind_phys)
-        elseif (ncf > 1._kind_phys/6._kind_phys .and. ncf < 1._kind_phys) then
-         phi = (acos(3._kind_phys*(1._kind_phys-ncf)/2._kind_phys**(3._kind_phys/2._kind_phys))+&
-               4._kind_phys*3.1415927_kind_phys)/3._kind_phys
-          aist = (1._kind_phys - 4._kind_phys*cos(phi)*cos(phi))
-        else
-          aist = 1._kind_phys
-        end if
-        aist = max(0._kind_phys, min(aist, 1._kind_phys))
-      elseif (iceopt == 5) then
-        ! set rh ice cloud fraction
-        rhi = (qv_in(i) + qi_in(i))/qsat_in(i)*(esl(i)/esi(i))
-        if (rhmaxi_in(i) == rhmini_in(i)) then
-          if (rhi > rhmini_in(i)) then
-            rhdif = 1._kind_phys
-          else
-            rhdif = 0._kind_phys
-          end if
-        else
-          rhdif = (rhi - rhmini_in(i))/(rhmaxi_in(i) - rhmini_in(i))
-        end if
-        aist = min(1.0_kind_phys, max(rhdif, 0._kind_phys)**2)
+      else
+        rhdif = (rhi - rhmini)/(rhmaxi - rhmini)
+      end if
+      aist = min(1.0_kind_phys, max(rhdif, 0._kind_phys)**2)
 
-      elseif (iceopt == 6) then
-        !----- ICE CLOUD OPTION 6: fit based on T and Number (Gettelman: based on Heymsfield obs)
-        ! Use observations from
-        ! Heymsfield et al. 2013 (https://doi.org/10.1175/JAS-D-12-0124.1) of IWC and Ni v. Temp
-        ! Multivariate fit follows form of
-        ! Boudala 2002 (https://doi.org/10.1002/joc.774): ICIWC = a * exp(b*T) * N^c
-        ! a=6.73e-8, b=0.05, c=0.349
-        ! N is #/L, so need to convert Ni_L=N*rhoa/1000.
-        rho = p_in(i)/(rair*T_in(i))
-        nil = ni_in(i)*rho/1000._kind_phys
-        icicval = heymsfield_a*exp(heymsfield_b*T_in(i))*nil**heymsfield_c
-        ! result is in g m-3, convert to kg H2O / kg air (icimr...)
-        icicval = icicval/rho/1000._kind_phys
-        aist = max(0._kind_phys, min(qi_in(i)/icicval, 1._kind_phys))
-        aist = min(aist, 1._kind_phys)
+    elseif (iceopt == 6) then
+      !----- ICE CLOUD OPTION 6: fit based on T and Number (Gettelman: based on Heymsfield obs)
+      ! Use observations from
+      ! Heymsfield et al. 2013 (https://doi.org/10.1175/JAS-D-12-0124.1) of IWC and Ni v. Temp
+      ! Multivariate fit follows form of
+      ! Boudala 2002 (https://doi.org/10.1002/joc.774): ICIWC = a * exp(b*T) * N^c
+      ! a=6.73e-8, b=0.05, c=0.349
+      ! N is #/L, so need to convert Ni_L=N*rhoa/1000.
+      rho = p/(rair*T)
+      nil = ni*rho/1000._kind_phys
+      icicval = heymsfield_a*exp(heymsfield_b*T)*nil**heymsfield_c
+      ! result is in g m-3, convert to kg H2O / kg air (icimr...)
+      icicval = icicval/rho/1000._kind_phys
+      aist = max(0._kind_phys, min(qi/icicval, 1._kind_phys))
+      aist = min(aist, 1._kind_phys)
 
+    end if
+
+    if (iceopt == 5 .or. iceopt == 6) then
+      ! Similar to alpha in Wilson & Ballard (1999), determine a
+      ! scaling factor for saturation vapor pressure that reflects
+      ! the cloud fraction, rhmini, and rhmaxi.
+      ! https://doi.org/10.1002/qj.49712555707
+      !
+      ! NOTE: Limit qsatfac so that adjusted RHliq would be 1. or less.
+      if (present(qsatfac_out) .and. do_subgrid_growth) then
+        qsatfac_out = max(min(qv/qsat_in, 1._kind_phys), &
+                          (1._kind_phys - aist)*rhmini + aist*rhmaxi)
       end if
 
-      if (iceopt == 5 .or. iceopt == 6) then
-        ! Similar to alpha in Wilson & Ballard (1999), determine a
-        ! scaling factor for saturation vapor pressure that reflects
-        ! the cloud fraction, rhmini, and rhmaxi.
-        ! https://doi.org/10.1002/qj.49712555707
-        !
-        ! NOTE: Limit qsatfac so that adjusted RHliq would be 1. or less.
-        if (present(qsatfac_out) .and. do_subgrid_growth) then
-          qsatfac_out(i) = max(min(qv_in(i)/qsat_in(i), 1._kind_phys), &
-                               (1._kind_phys - aist)*rhmini_in(i) + aist*rhmaxi_in(i))
-        end if
-
-        ! limiter to remove empty cloud and ice with no cloud
-        ! and set icecld fraction to mincld if ice exists
-        if (qi_in(i) < minice) then
-          aist = 0._kind_phys
-        else
-          aist = max(mincld, aist)
-        end if
-
-        ! enforce limits on icimr
-        if (qi_in(i) >= minice) then
-          icimr = qi_in(i)/aist
-
-          ! minimum:
-          if (icimr < qist_min) then
-            if (do_avg_aist_algs) then
-              ! Take the geometric mean of the iceopt=4 and iceopt=5 values.
-              ! Mods developed by Thomas Toniazzo for NorESM.
-              aist = max(0._kind_phys, min(1._kind_phys, sqrt(aist*qi_in(i)/qist_min)))
-            else
-              ! Default for iceopt=5
-              aist = max(0._kind_phys, min(1._kind_phys, qi_in(i)/qist_min))
-            end if
-          end if
-          !maximum
-          if (icimr > qist_max) then
-            aist = max(0._kind_phys, min(1._kind_phys, qi_in(i)/qist_max))
-          end if
-
-        end if
+      ! limiter to remove empty cloud and ice with no cloud
+      ! and set icecld fraction to mincld if ice exists
+      if (qi < minice) then
+        aist = 0._kind_phys
+      else
+        aist = max(mincld, aist)
       end if
 
-      ! 0.999_kind_phys is added to prevent infinite 'ql_st' at the end of instratus_condensate
-      ! computed after updating 'qi_st'.
-      aist = max(0._kind_phys, min(aist, 0.999_kind_phys))
-      aist_out(i) = aist
-    end do
+      ! enforce limits on icimr
+      if (qi >= minice) then
+        icimr = qi/aist
 
-  end subroutine aist_vector
+        ! minimum:
+        if (icimr < qist_min) then
+          if (do_avg_aist_algs) then
+            ! Take the geometric mean of the iceopt=4 and iceopt=5 values.
+            ! Mods developed by Thomas Toniazzo for NorESM.
+            aist = max(0._kind_phys, min(1._kind_phys, sqrt(aist*qi/qist_min)))
+          else
+            ! Default for iceopt=5
+            aist = max(0._kind_phys, min(1._kind_phys, qi/qist_min))
+          end if
+        end if
+        !maximum
+        if (icimr > qist_max) then
+          aist = max(0._kind_phys, min(1._kind_phys, qi/qist_max))
+        end if
+
+      end if
+    end if
+
+    ! 0.999_kind_phys is added to prevent infinite 'ql_st' at the end of instratus_condensate
+    ! computed after updating 'qi_st'.
+    aist = max(0._kind_phys, min(aist, 0.999_kind_phys))
+    aist_out = aist
+
+  end subroutine aist_point
 
 end module compute_cloud_fraction_two_moment

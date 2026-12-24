@@ -6,9 +6,9 @@
 ! Original author: Sungsu Park
 module park_macrophysics
   use ccpp_kinds, only: kind_phys
-  use wv_saturation, only: qsat_water, findsp_vc
-  use compute_cloud_fraction_two_moment, only: astG_PDF_single, astG_PDF, astG_RHU_single, &
-                                               astG_RHU, aist_single, aist_vector
+  use wv_saturation, only: qsat_water, findsp
+  use compute_cloud_fraction_two_moment, only: astG_PDF_single, astG_RHU_single, &
+                                               aist_single, aist_point
   use ccpp_scheme_utils, only: ccpp_constituent_index
 
   implicit none
@@ -70,13 +70,21 @@ module park_macrophysics
   ! Module-level iulog for logging
   integer         :: iulog
 
-  ! Module-level physical constants (set at the start of park_macrophysics_run)
-  real(kind_phys) :: latvap
-  real(kind_phys) :: cpair
-  real(kind_phys) :: latice
+  ! Module-level physical constants (set at the start of park_macrophysics_run;
+  ! device copies for the routines the GPU kernels call)
+  real(kind_phys) :: latvap = -1._kind_phys
+  real(kind_phys) :: cpair = -1._kind_phys
+  real(kind_phys) :: latice = -1._kind_phys
+  !$acc declare create(latvap, cpair, latice)
 
-  ! Module-level top_lev (set at the start of park_macrophysics_run)
-  integer         :: top_lev_mod
+  ! Conditions found on the device, reported by park_macrophysics_run after its
+  ! kernels (indices of its diag array)
+  integer, parameter :: diag_findsp = 1            ! findsp failed (fatal, as findsp_vc)
+  integer, parameter :: diag_instratus_case1 = 2   ! 'Impossible case1 in instratus_condensate'
+  integer, parameter :: diag_instratus_case2 = 3   ! 'Impossible case2 in instratus_condensate'
+  integer, parameter :: diag_gaussj_singular = 4   ! 'singular matrix in gaussj'
+  integer, parameter :: diag_positive_moisture = 5 ! 'Full positive_moisture is impossible in Park Macro'
+  integer, parameter :: n_diag = 5
 
 contains
 
@@ -264,7 +272,6 @@ contains
     real(kind_phys) :: qi_inout(ncol, pver)
     real(kind_phys) :: nl_inout(ncol, pver)
     real(kind_phys) :: ni_inout(ncol, pver)
-    real(kind_phys) :: zeros(ncol, pver)
     real(kind_phys) :: CC_T_loc(ncol, pver)
     real(kind_phys) :: CC_qv_loc(ncol, pver)
     real(kind_phys) :: CC_ql_loc(ncol, pver)
@@ -275,8 +282,7 @@ contains
 
     ! Local variables from mmacro_pcond
     integer         :: ixcldliq, ixcldice, ixq
-    integer         :: icol
-    integer         :: i, j, k, iter, ii, jj   ! Loop indexes
+    integer         :: i, k, iter   ! Loop indexes
 
     ! Thermodynamic state variables
 
@@ -441,30 +447,34 @@ contains
     real(kind_phys) :: aa(2, 2)
     real(kind_phys) :: bb(2, 1)
 
-    real(kind_phys) :: qmin1(ncol, pver)
-    real(kind_phys) :: qmin2(ncol, pver)
-    real(kind_phys) :: qmin3(ncol, pver)
+    ! Minimum constituent mixing ratios (qmin of vapor, cloud liquid, cloud ice)
+    real(kind_phys) :: qmin_q, qmin_l, qmin_i
 
-    real(kind_phys) :: esat_a(ncol)          ! Saturation water vapor pressure [Pa]
     real(kind_phys) :: qsat_a(ncol, pver)    ! Saturation water vapor specific humidity [kg kg-1]
-    real(kind_phys) :: Twb_aw(ncol)          ! Wet-bulb temperature [K]
     real(kind_phys) :: qvwb_aw(ncol, pver)   ! Wet-bulb water vapor specific humidity [kg kg-1]
-
-    real(kind_phys) :: esat_b(ncol)
-    real(kind_phys) :: qsat_b(ncol)
-    real(kind_phys) :: dqsdT_b(ncol)
+    real(kind_phys) :: esat_s                ! Saturation water vapor pressure [Pa]
+    real(kind_phys) :: Twb_s                 ! Wet-bulb temperature [K]
+    real(kind_phys) :: qsat_s
+    real(kind_phys) :: dqsdT_s
 
     logical :: land
     real(kind_phys) :: tmp
 
-    real(kind_phys) :: rhmaxi_arr(ncol, pver)
-    real(kind_phys) :: rhmini_arr(ncol, pver)
-    real(kind_phys) :: rhminl_arr(ncol, pver)
-    real(kind_phys) :: rhminl_adj_land_arr(ncol, pver)
-    real(kind_phys) :: rhminh_arr(ncol, pver)
+    ! Critical RH parameters (module values, as kernel scalars)
+    real(kind_phys) :: rhmaxi_c, rhmini_c, rhminl_c, rhminl_adj_land_c, rhminh_c
+    real(kind_phys) :: premit_c, premib_c
 
     real(kind_phys) :: QQmax, QQmin, QQwmin, QQimin                ! For limiting QQ
     real(kind_phys), parameter :: cone = 0.999_kind_phys           ! Number close to but smaller than 1
+
+    ! Status from the device: findsp status per point, and flags for the
+    ! messages the host writes after the kernels (see the diag_* indices)
+    integer :: fstat(ncol, pver)
+    integer :: diag(n_diag)
+    integer :: ierr
+    logical :: singular
+    integer :: ie, ke
+    real(kind_phys) :: perr
 
     ! Renamed output variables (al_st_star -> alst, ai_st_star -> aist, etc.)
     ! These are used directly from the output arguments
@@ -472,16 +482,18 @@ contains
     ! Renamed input variables for mmacro_pcond interface
     ! A_T -> ttend, A_qv -> qtend, A_ql -> lmitend, A_qi -> itend, etc.
     ! The renaming is handled by using the computed tendencies directly
-
     errmsg = ''
     errflg = 0
     scheme_name = 'park_macrophysics'
 
-    ! Set module-level physical constants from arguments
-    cpair = cpair_in
-    latvap = latvap_in
-    latice = latice_in
-    top_lev_mod = top_lev
+    ! Set module-level physical constants from arguments (device copies for
+    ! the routines the kernels call, updated only when they change)
+    if (cpair /= cpair_in .or. latvap /= latvap_in .or. latice /= latice_in) then
+      cpair = cpair_in
+      latvap = latvap_in
+      latice = latice_in
+      !$acc update device(cpair, latvap, latice)
+    end if
 
     ! --------------------------------------------------------
     ! Get constituent indices via CCPP constituent properties
@@ -499,82 +511,146 @@ contains
       errmsg = 'Park macrophysics requires cloud liquid, cloud ice, and water vapor.'
     end if
 
+    qmin_q = qmin(ixq)
+    qmin_l = qmin(ixcldliq)
+    qmin_i = qmin(ixcldice)
+
+    rhmaxi_c = rhmaxi_const
+    rhmini_c = rhmini_const
+    rhminl_c = rhminl_const
+    rhminl_adj_land_c = rhminl_adj_land_const
+    rhminh_c = rhminh_const
+    premit_c = premit
+    premib_c = premib
+
+    ! present-or-copy clauses: no transfer when the cap keeps the arrays on the device
+    !$acc data copyin(t, q_wv, cldliq, cldice, numliq, numice, pmid, pdel, &
+    !$acc             CC_T, CC_qv, CC_ql, CC_qi, CC_nl, CC_ni, CC_qlst, &
+    !$acc             dlf_T, dlf_qv, dlf_ql, dlf_qi, dlf_nl, dlf_ni, numliq_tend_detrain, &
+    !$acc             concld_old, concld, landfrac, snowh) &
+    !$acc      copy(tcwat, qcwat, lcwat, iccwat, nlwat, niwat) &
+    !$acc      copyout(tlat, qvlat, qcten, qiten, ncten, niten, nlwat_bfb, cmeliq, &
+    !$acc              qvadj, qladj, qiadj, qllim, qilim, cld, alst, aist, qlst, qist, ast, &
+    !$acc              rhmin_liq, rhmin_ice)
+    !$acc data create(qc, qi_loc, nc, ni_loc, ttend, qtend, ltend, itend, lmitend, nltend, nitend, &
+    !$acc             t_inout, qv_inout, ql_inout, qi_inout, nl_inout, ni_inout, &
+    !$acc             CC_T_loc, CC_qv_loc, CC_ql_loc, CC_qi_loc, CC_nl_loc, CC_ni_loc, CC_qlst_loc, &
+    !$acc             T_loc, T1, T_0, T_05, T_prime0, T_dprime, T_star, &
+    !$acc             qv, qv1, qv_0, qv_05, qv_prime0, qv_dprime, qv_star, &
+    !$acc             ql, ql1, ql_0, ql_05, ql_prime0, ql_dprime, ql_star, &
+    !$acc             qi_mm, qi1, qi_0, qi_05, qi_prime0, qi_dprime, qi_star, &
+    !$acc             nl, nl1, nl_0, nl_05, nl_prime0, nl_dprime, nl_star, &
+    !$acc             ni, ni1, ni_0, ni_05, ni_prime0, ni_dprime, ni_star, &
+    !$acc             a_st_0, a_st_star, al_st, al_st_0, al_st_nc, ai_st, ai_st_0, ai_st_nc, &
+    !$acc             ql_st, ql_st_0, qi_st, qi_st_0, dacudt, a_cu, &
+    !$acc             Tten_pwi1, qvten_pwi1, qlten_pwi1, qiten_pwi1, nlten_pwi1, niten_pwi1, &
+    !$acc             Tten_pwi2, qvten_pwi2, qlten_pwi2, qiten_pwi2, nlten_pwi2, niten_pwi2, &
+    !$acc             A_T_adj, A_qv_adj, A_ql_adj, A_qi_adj, A_nl_adj, A_ni_adj, &
+    !$acc             QQw1, QQi1, QQw2, QQi2, QQnl1, QQni1, QQnl2, QQni2, &
+    !$acc             QQ, QQw, QQi, QQnl, QQni, ACnl, ACni, &
+    !$acc             QQw_prev, QQi_prev, QQnl_prev, QQni_prev, &
+    !$acc             QQw_prog, QQi_prog, QQnl_prog, QQni_prog, &
+    !$acc             QQ_final, QQw_final, QQi_final, QQnl_final, QQni_final, &
+    !$acc             QQw_all, QQi_all, QQnl_all, QQni_all, &
+    !$acc             U, U_nc, G_nc, F_nc, qsat_a, qvwb_aw, fstat, diag)
+
+    !$acc serial default(present)
+    diag(:) = 0
+    !$acc end serial
+
     ! ----------------------------------------
     ! Section 1: Compute advective tendencies
     ! (from macrop_driver lines 931-982)
     ! ----------------------------------------
     rdtime = 1._kind_phys/dtime
 
-    zeros(:ncol, top_lev:pver) = 0._kind_phys
-    qc(:ncol, top_lev:pver) = cldliq(:ncol, top_lev:pver)
-    qi_loc(:ncol, top_lev:pver) = cldice(:ncol, top_lev:pver)
-    ! Operator-split reconstruction of the post-detrainment working droplet number.
-    ! The prognostic numliq passed in carries only the pre-detrainment value: the
-    ! detrainment number tendency is delivered separately (numliq_tend_detrain) instead
-    ! of being applied to the prognostic, so that it can be summed with the macrophysics
-    ! tendency below into a single update. This avoids the catastrophic cancellation of
-    ! two large, nearly equal-and-opposite tendencies (detrainment injection vs. macro
-    ! removal) that a sequential detrain-then-macro update suffers at cloud edges. The
-    ! floor here matches physics_update so nc is bit-for-bit with CAM's detrained state_loc.
-    nc(:ncol, top_lev:pver) = min(1.e10_kind_phys, max(1.e-12_kind_phys, &
-         numliq(:ncol, top_lev:pver) + numliq_tend_detrain(:ncol, top_lev:pver) * dtime))
-    ni_loc(:ncol, top_lev:pver) = numice(:ncol, top_lev:pver)
+    !$acc parallel loop gang vector collapse(2) default(present)
+    do k = top_lev, pver
+      do i = 1, ncol
+        qc(i, k) = cldliq(i, k)
+        qi_loc(i, k) = cldice(i, k)
+        ! Operator-split reconstruction of the post-detrainment working droplet number.
+        ! The prognostic numliq passed in carries only the pre-detrainment value: the
+        ! detrainment number tendency is delivered separately (numliq_tend_detrain) instead
+        ! of being applied to the prognostic, so that it can be summed with the macrophysics
+        ! tendency below into a single update. This avoids the catastrophic cancellation of
+        ! two large, nearly equal-and-opposite tendencies (detrainment injection vs. macro
+        ! removal) that a sequential detrain-then-macro update suffers at cloud edges. The
+        ! floor here matches physics_update so nc is bit-for-bit with CAM's detrained state_loc.
+        nc(i, k) = min(1.e10_kind_phys, max(1.e-12_kind_phys, &
+             numliq(i, k) + numliq_tend_detrain(i, k) * dtime))
+        ni_loc(i, k) = numice(i, k)
+      end do
+    end do
 
     ! In CAM5, 'microphysical forcing' ( CC_... ) and 'the other advective forcings' ( ttend, ... )
     ! are separately provided into the prognostic microp_driver macrophysics scheme. This is an
     ! attempt to resolve in-cloud and out-cloud forcings.
 
     ! Make local copies of CC arrays since mmacro_pcond may need to zero them on nstep<=1
-    CC_T_loc(:ncol, :) = CC_T(:ncol, :)
-    CC_qv_loc(:ncol, :) = CC_qv(:ncol, :)
-    CC_ql_loc(:ncol, :) = CC_ql(:ncol, :)
-    CC_qi_loc(:ncol, :) = CC_qi(:ncol, :)
-    CC_nl_loc(:ncol, :) = CC_nl(:ncol, :)
-    CC_ni_loc(:ncol, :) = CC_ni(:ncol, :)
-    CC_qlst_loc(:ncol, :) = CC_qlst(:ncol, :)
+    !$acc parallel loop gang vector collapse(2) default(present)
+    do k = 1, pver
+      do i = 1, ncol
+        if (nstep <= 1) then
+          ttend(i, k) = 0._kind_phys
+          qtend(i, k) = 0._kind_phys
+          ltend(i, k) = 0._kind_phys
+          itend(i, k) = 0._kind_phys
+          nltend(i, k) = 0._kind_phys
+          nitend(i, k) = 0._kind_phys
+          CC_T_loc(i, k) = 0._kind_phys
+          CC_qv_loc(i, k) = 0._kind_phys
+          CC_ql_loc(i, k) = 0._kind_phys
+          CC_qi_loc(i, k) = 0._kind_phys
+          CC_nl_loc(i, k) = 0._kind_phys
+          CC_ni_loc(i, k) = 0._kind_phys
+          CC_qlst_loc(i, k) = 0._kind_phys
+        else
+          CC_T_loc(i, k) = CC_T(i, k)
+          CC_qv_loc(i, k) = CC_qv(i, k)
+          CC_ql_loc(i, k) = CC_ql(i, k)
+          CC_qi_loc(i, k) = CC_qi(i, k)
+          CC_nl_loc(i, k) = CC_nl(i, k)
+          CC_ni_loc(i, k) = CC_ni(i, k)
+          CC_qlst_loc(i, k) = CC_qlst(i, k)
+        end if
+      end do
+    end do
 
-    if (nstep <= 1) then
-      tcwat(:ncol, top_lev:pver) = t(:ncol, top_lev:pver)
-      qcwat(:ncol, top_lev:pver) = q_wv(:ncol, top_lev:pver)
-      lcwat(:ncol, top_lev:pver) = qc(:ncol, top_lev:pver) + qi_loc(:ncol, top_lev:pver)
-      iccwat(:ncol, top_lev:pver) = qi_loc(:ncol, top_lev:pver)
-      nlwat(:ncol, top_lev:pver) = nc(:ncol, top_lev:pver)
-      niwat(:ncol, top_lev:pver) = ni_loc(:ncol, top_lev:pver)
-      ttend(:ncol, :) = 0._kind_phys
-      qtend(:ncol, :) = 0._kind_phys
-      ltend(:ncol, :) = 0._kind_phys
-      itend(:ncol, :) = 0._kind_phys
-      nltend(:ncol, :) = 0._kind_phys
-      nitend(:ncol, :) = 0._kind_phys
-      CC_T_loc(:ncol, :) = 0._kind_phys
-      CC_qv_loc(:ncol, :) = 0._kind_phys
-      CC_ql_loc(:ncol, :) = 0._kind_phys
-      CC_qi_loc(:ncol, :) = 0._kind_phys
-      CC_nl_loc(:ncol, :) = 0._kind_phys
-      CC_ni_loc(:ncol, :) = 0._kind_phys
-      CC_qlst_loc(:ncol, :) = 0._kind_phys
-    else
-      ttend(:ncol, top_lev:pver) = (t(:ncol, top_lev:pver) - tcwat(:ncol, top_lev:pver))*rdtime &
-                                   - CC_T_loc(:ncol, top_lev:pver)
-      qtend(:ncol, top_lev:pver) = (q_wv(:ncol, top_lev:pver) - qcwat(:ncol, top_lev:pver))*rdtime &
-                                   - CC_qv_loc(:ncol, top_lev:pver)
-      ltend(:ncol, top_lev:pver) = (qc(:ncol, top_lev:pver) + qi_loc(:ncol, top_lev:pver) - lcwat(:ncol, top_lev:pver))*rdtime &
-                                   - (CC_ql_loc(:ncol, top_lev:pver) + CC_qi_loc(:ncol, top_lev:pver))
-      itend(:ncol, top_lev:pver) = (qi_loc(:ncol, top_lev:pver) - iccwat(:ncol, top_lev:pver))*rdtime &
-                                   - CC_qi_loc(:ncol, top_lev:pver)
-      nltend(:ncol, top_lev:pver) = (nc(:ncol, top_lev:pver) - nlwat(:ncol, top_lev:pver))*rdtime &
-                                    - CC_nl_loc(:ncol, top_lev:pver)
-      nitend(:ncol, top_lev:pver) = (ni_loc(:ncol, top_lev:pver) - niwat(:ncol, top_lev:pver))*rdtime &
-                                    - CC_ni_loc(:ncol, top_lev:pver)
-    end if
-    lmitend(:ncol, top_lev:pver) = ltend(:ncol, top_lev:pver) - itend(:ncol, top_lev:pver)
+    !$acc parallel loop gang vector collapse(2) default(present)
+    do k = top_lev, pver
+      do i = 1, ncol
+        if (nstep <= 1) then
+          tcwat(i, k) = t(i, k)
+          qcwat(i, k) = q_wv(i, k)
+          lcwat(i, k) = qc(i, k) + qi_loc(i, k)
+          iccwat(i, k) = qi_loc(i, k)
+          nlwat(i, k) = nc(i, k)
+          niwat(i, k) = ni_loc(i, k)
+        else
+          ttend(i, k) = (t(i, k) - tcwat(i, k))*rdtime &
+                        - CC_T_loc(i, k)
+          qtend(i, k) = (q_wv(i, k) - qcwat(i, k))*rdtime &
+                        - CC_qv_loc(i, k)
+          ltend(i, k) = (qc(i, k) + qi_loc(i, k) - lcwat(i, k))*rdtime &
+                        - (CC_ql_loc(i, k) + CC_qi_loc(i, k))
+          itend(i, k) = (qi_loc(i, k) - iccwat(i, k))*rdtime &
+                        - CC_qi_loc(i, k)
+          nltend(i, k) = (nc(i, k) - nlwat(i, k))*rdtime &
+                         - CC_nl_loc(i, k)
+          nitend(i, k) = (ni_loc(i, k) - niwat(i, k))*rdtime &
+                         - CC_ni_loc(i, k)
+        end if
+        lmitend(i, k) = ltend(i, k) - itend(i, k)
 
-    t_inout(:ncol, top_lev:pver) = tcwat(:ncol, top_lev:pver)
-    qv_inout(:ncol, top_lev:pver) = qcwat(:ncol, top_lev:pver)
-    ql_inout(:ncol, top_lev:pver) = lcwat(:ncol, top_lev:pver) - iccwat(:ncol, top_lev:pver)
-    qi_inout(:ncol, top_lev:pver) = iccwat(:ncol, top_lev:pver)
-    nl_inout(:ncol, top_lev:pver) = nlwat(:ncol, top_lev:pver)
-    ni_inout(:ncol, top_lev:pver) = niwat(:ncol, top_lev:pver)
+        t_inout(i, k) = tcwat(i, k)
+        qv_inout(i, k) = qcwat(i, k)
+        ql_inout(i, k) = lcwat(i, k) - iccwat(i, k)
+        qi_inout(i, k) = iccwat(i, k)
+        nl_inout(i, k) = nlwat(i, k)
+        ni_inout(i, k) = niwat(i, k)
+      end do
+    end do
 
     ! -------------------------------------------------------
     ! Section 2: mmacro_pcond body
@@ -594,264 +670,230 @@ contains
     !   nl_tendout -> ncten, ni_tendout -> niten
     !   qme -> cmeliq
     ! -------------------------------------------------------
-    zeros(:ncol, :) = 0._kind_phys
 
-    ! Global initialization of main output
-    tlat(:ncol, :) = 0._kind_phys
-    qvlat(:ncol, :) = 0._kind_phys
-    qcten(:ncol, :) = 0._kind_phys
-    qiten(:ncol, :) = 0._kind_phys
-    ncten(:ncol, :) = 0._kind_phys
-    niten(:ncol, :) = 0._kind_phys
-    nlwat_bfb(:ncol, :) = 0._kind_phys
-
-    cmeliq(:ncol, :) = 0._kind_phys
-
-    cld(:ncol, :) = 0._kind_phys
-    alst(:ncol, :) = 0._kind_phys
-    aist(:ncol, :) = 0._kind_phys
-    qlst(:ncol, :) = 0._kind_phys
-    qist(:ncol, :) = 0._kind_phys
-
-    ! Initialization of internal 2D variables
-    T_loc(:ncol, :) = 0._kind_phys
-    T1(:ncol, :) = 0._kind_phys
-    T_0(:ncol, :) = 0._kind_phys
-    T_05(:ncol, :) = 0._kind_phys
-    T_prime0(:ncol, :) = 0._kind_phys
-    T_dprime(:ncol, :) = 0._kind_phys
-    T_star(:ncol, :) = 0._kind_phys
-
-    qv(:ncol, :) = 0._kind_phys
-    qv1(:ncol, :) = 0._kind_phys
-    qv_0(:ncol, :) = 0._kind_phys
-    qv_05(:ncol, :) = 0._kind_phys
-    qv_prime0(:ncol, :) = 0._kind_phys
-    qv_dprime(:ncol, :) = 0._kind_phys
-    qv_star(:ncol, :) = 0._kind_phys
-
-    ql(:ncol, :) = 0._kind_phys
-    ql1(:ncol, :) = 0._kind_phys
-    ql_0(:ncol, :) = 0._kind_phys
-    ql_05(:ncol, :) = 0._kind_phys
-    ql_prime0(:ncol, :) = 0._kind_phys
-    ql_dprime(:ncol, :) = 0._kind_phys
-    ql_star(:ncol, :) = 0._kind_phys
-
-    qi_mm(:ncol, :) = 0._kind_phys
-    qi1(:ncol, :) = 0._kind_phys
-    qi_0(:ncol, :) = 0._kind_phys
-    qi_05(:ncol, :) = 0._kind_phys
-    qi_prime0(:ncol, :) = 0._kind_phys
-    qi_dprime(:ncol, :) = 0._kind_phys
-    qi_star(:ncol, :) = 0._kind_phys
-
-    nl(:ncol, :) = 0._kind_phys
-    nl1(:ncol, :) = 0._kind_phys
-    nl_0(:ncol, :) = 0._kind_phys
-    nl_05(:ncol, :) = 0._kind_phys
-    nl_prime0(:ncol, :) = 0._kind_phys
-    nl_dprime(:ncol, :) = 0._kind_phys
-    nl_star(:ncol, :) = 0._kind_phys
-
-    ni(:ncol, :) = 0._kind_phys
-    ni1(:ncol, :) = 0._kind_phys
-    ni_0(:ncol, :) = 0._kind_phys
-    ni_05(:ncol, :) = 0._kind_phys
-    ni_prime0(:ncol, :) = 0._kind_phys
-    ni_dprime(:ncol, :) = 0._kind_phys
-    ni_star(:ncol, :) = 0._kind_phys
-
-    a_st_0(:ncol, :) = 0._kind_phys
-    a_st_star(:ncol, :) = 0._kind_phys
-
-    al_st(:ncol, :) = 0._kind_phys
-    al_st_0(:ncol, :) = 0._kind_phys
-    al_st_nc(:ncol, :) = 0._kind_phys
-
-    ai_st(:ncol, :) = 0._kind_phys
-    ai_st_0(:ncol, :) = 0._kind_phys
-    ai_st_nc(:ncol, :) = 0._kind_phys
-
-    ql_st(:ncol, :) = 0._kind_phys
-    ql_st_0(:ncol, :) = 0._kind_phys
-
-    qi_st(:ncol, :) = 0._kind_phys
-    qi_st_0(:ncol, :) = 0._kind_phys
-
-    ! Cumulus properties
-    dacudt(:ncol, :) = 0._kind_phys
-    a_cu(:ncol, :) = 0._kind_phys
-
-    ! Adjustment tendency in association with 'positive_moisture'
-    Tten_pwi1(:ncol, :) = 0._kind_phys
-    qvten_pwi1(:ncol, :) = 0._kind_phys
-    qlten_pwi1(:ncol, :) = 0._kind_phys
-    qiten_pwi1(:ncol, :) = 0._kind_phys
-    nlten_pwi1(:ncol, :) = 0._kind_phys
-    niten_pwi1(:ncol, :) = 0._kind_phys
-
-    Tten_pwi2(:ncol, :) = 0._kind_phys
-    qvten_pwi2(:ncol, :) = 0._kind_phys
-    qlten_pwi2(:ncol, :) = 0._kind_phys
-    qiten_pwi2(:ncol, :) = 0._kind_phys
-    nlten_pwi2(:ncol, :) = 0._kind_phys
-    niten_pwi2(:ncol, :) = 0._kind_phys
-
-    A_T_adj(:ncol, :) = 0._kind_phys
-    A_qv_adj(:ncol, :) = 0._kind_phys
-    A_ql_adj(:ncol, :) = 0._kind_phys
-    A_qi_adj(:ncol, :) = 0._kind_phys
-    A_nl_adj(:ncol, :) = 0._kind_phys
-    A_ni_adj(:ncol, :) = 0._kind_phys
-
-    qvadj(:ncol, :) = 0._kind_phys
-    qladj(:ncol, :) = 0._kind_phys
-    qiadj(:ncol, :) = 0._kind_phys
-
-    ! Adjustment tendency in association with 'instratus_condensate'
-    QQw1(:ncol, :) = 0._kind_phys
-    QQi1(:ncol, :) = 0._kind_phys
-    QQw2(:ncol, :) = 0._kind_phys
-    QQi2(:ncol, :) = 0._kind_phys
-
-    QQnl1(:ncol, :) = 0._kind_phys
-    QQni1(:ncol, :) = 0._kind_phys
-    QQnl2(:ncol, :) = 0._kind_phys
-    QQni2(:ncol, :) = 0._kind_phys
-
-    QQnl(:ncol, :) = 0._kind_phys
-    QQni(:ncol, :) = 0._kind_phys
-
-    ! Macrophysical process tendency variables
-    QQ(:ncol, :) = 0._kind_phys
-    QQw(:ncol, :) = 0._kind_phys
-    QQi(:ncol, :) = 0._kind_phys
-    QQnl(:ncol, :) = 0._kind_phys
-    QQni(:ncol, :) = 0._kind_phys
-    ACnl(:ncol, :) = 0._kind_phys
-    ACni(:ncol, :) = 0._kind_phys
-
-    QQw_prev(:ncol, :) = 0._kind_phys
-    QQi_prev(:ncol, :) = 0._kind_phys
-    QQnl_prev(:ncol, :) = 0._kind_phys
-    QQni_prev(:ncol, :) = 0._kind_phys
-
-    QQw_prog(:ncol, :) = 0._kind_phys
-    QQi_prog(:ncol, :) = 0._kind_phys
-    QQnl_prog(:ncol, :) = 0._kind_phys
-    QQni_prog(:ncol, :) = 0._kind_phys
-
-    QQ_final(:ncol, :) = 0._kind_phys
-    QQw_final(:ncol, :) = 0._kind_phys
-    QQi_final(:ncol, :) = 0._kind_phys
-    QQnl_final(:ncol, :) = 0._kind_phys
-    QQni_final(:ncol, :) = 0._kind_phys
-
-    QQw_all(:ncol, :) = 0._kind_phys
-    QQi_all(:ncol, :) = 0._kind_phys
-    QQnl_all(:ncol, :) = 0._kind_phys
-    QQni_all(:ncol, :) = 0._kind_phys
-
-    ! Coefficient for computing QQ and related processes
-    U(:ncol, :) = 0._kind_phys
-    U_nc(:ncol, :) = 0._kind_phys
-    G_nc(:ncol, :) = 0._kind_phys
-    F_nc(:ncol, :) = 0._kind_phys
-
-    ! Other
-    qmin1(:ncol, :) = 0._kind_phys
-    qmin2(:ncol, :) = 0._kind_phys
-    qmin3(:ncol, :) = 0._kind_phys
-
-    ! ----------------
-    ! Main computation
-    ! ----------------
-
-    rhmaxi_arr(:ncol, :) = rhmaxi_const
-    rhmini_arr(:ncol, :) = rhmini_const
-    rhminl_arr(:ncol, :) = rhminl_const
-    rhminl_adj_land_arr(:ncol, :) = rhminl_adj_land_const
-    rhminh_arr(:ncol, :) = rhminh_const
-
-    ! ---------------------------------- !
-    ! Compute cumulus-related properties !
-    ! ---------------------------------- !
-
-    dacudt(:ncol, top_lev:pver) = &
-      (concld(:ncol, top_lev:pver) - concld_old(:ncol, top_lev:pver))/dtime
-
-    ! ---------------------------------------------------------------------- !
-    ! set to zero for levels above
-    ! ---------------------------------------------------------------------- !
-    ql_inout(:ncol, :top_lev - 1) = 0._kind_phys
-    qi_inout(:ncol, :top_lev - 1) = 0._kind_phys
-    nl_inout(:ncol, :top_lev - 1) = 0._kind_phys
-    ni_inout(:ncol, :top_lev - 1) = 0._kind_phys
-
-    ! ---------------------------------------------------------------------- !
-    ! Check if input non-cumulus pixels satisfie a non-negative constraint.  !
-    ! If not, force all water vapor substances to be positive in all layers. !
-    ! We should use 'old' cumulus properties for this routine.               !
-    ! ---------------------------------------------------------------------- !
-
-    T1(:ncol, :) = t_inout(:ncol, :)
-    qv1(:ncol, :) = qv_inout(:ncol, :)
-    ql1(:ncol, :) = ql_inout(:ncol, :)
-    qi1(:ncol, :) = qi_inout(:ncol, :)
-    nl1(:ncol, :) = nl_inout(:ncol, :)
-    ni1(:ncol, :) = ni_inout(:ncol, :)
-
-    qmin1(:ncol, :) = qmin(ixq)
-    qmin2(:ncol, :) = qmin(ixcldliq)
-    qmin3(:ncol, :) = qmin(ixcldice)
-
-    call positive_moisture(ncol, dtime, qmin1, qmin2, qmin3, pdel, &
-                           qv1, ql1, qi1, T1, qvten_pwi1, qlten_pwi1, &
-                           qiten_pwi1, Tten_pwi1, do_cldice)
-
-    do k = top_lev, pver
-    do i = 1, ncol
-      if (ql1(i, k) .lt. qsmall) then
-        nlten_pwi1(i, k) = -nl1(i, k)/dtime
-        nl1(i, k) = 0._kind_phys
-      end if
-      if (qi1(i, k) .lt. qsmall) then
-        niten_pwi1(i, k) = -ni1(i, k)/dtime
-        ni1(i, k) = 0._kind_phys
-      end if
-    end do
-    end do
-
-    ! ------------------------------------------------------------- !
-    ! Impose 'in-stratus condensate amount constraint'              !
-    ! such that it is bounded by two limiting values.               !
-    ! This should also use 'old' cumulus properties since it is     !
-    ! before applying external forcings.                            !
-    ! Below 'QQw1,QQi1' are effective adjustive condensation        !
-    ! Although this process also involves freezing of cloud         !
-    ! liquid into ice, they can be and only can be expressed        !
-    ! in terms of effective condensation.                           !
-    ! ------------------------------------------------------------- !
-
-    do k = top_lev, pver
-      call instratus_condensate(ncol, k, &
-                                pmid(:, k), T1(:, k), qv1(:, k), ql1(:, k), qi1(:, k), &
-                                ni1(:, k), &
-                                concld_old(:, k), zeros(:, k), zeros(:, k), &
-                                zeros(:, k), zeros(:, k), zeros(:, k), &
-                                landfrac, snowh, &
-                                rhmaxi_arr(:, k), rhmini_arr(:, k), rhminl_arr(:, k), rhminl_adj_land_arr(:, k), rhminh_arr(:, k), &
-                                T_0(:, k), qv_0(:, k), ql_0(:, k), qi_0(:, k), &
-                                al_st_0(:, k), ai_st_0(:, k), ql_st_0(:, k), qi_st_0(:, k))
-      a_st_0(:ncol, k) = max(al_st_0(:ncol, k), ai_st_0(:ncol, k))
-      QQw1(:ncol, k) = (ql_0(:ncol, k) - ql1(:ncol, k))/dtime
-      QQi1(:ncol, k) = (qi_0(:ncol, k) - qi1(:ncol, k))/dtime
-      ! -------------------------------------------------- !
-      ! Reduce droplet concentration if evaporation occurs !
-      ! Set a limit such that negative state not happens.  !
-      ! -------------------------------------------------- !
+    ! Global initialization of main output and of internal 2D variables, then
+    ! cumulus-related properties, levels above top_lev set to zero, and the
+    ! copy of the input state checked by 'positive_moisture' below.
+    !$acc parallel loop gang vector collapse(2) default(present)
+    do k = 1, pver
       do i = 1, ncol
+        tlat(i, k) = 0._kind_phys
+        qvlat(i, k) = 0._kind_phys
+        qcten(i, k) = 0._kind_phys
+        qiten(i, k) = 0._kind_phys
+        ncten(i, k) = 0._kind_phys
+        niten(i, k) = 0._kind_phys
+        nlwat_bfb(i, k) = 0._kind_phys
+
+        cmeliq(i, k) = 0._kind_phys
+
+        cld(i, k) = 0._kind_phys
+        alst(i, k) = 0._kind_phys
+        aist(i, k) = 0._kind_phys
+        qlst(i, k) = 0._kind_phys
+        qist(i, k) = 0._kind_phys
+
+        T_loc(i, k) = 0._kind_phys
+        T_0(i, k) = 0._kind_phys
+        T_05(i, k) = 0._kind_phys
+        T_prime0(i, k) = 0._kind_phys
+        T_dprime(i, k) = 0._kind_phys
+        T_star(i, k) = 0._kind_phys
+
+        qv(i, k) = 0._kind_phys
+        qv_0(i, k) = 0._kind_phys
+        qv_05(i, k) = 0._kind_phys
+        qv_prime0(i, k) = 0._kind_phys
+        qv_dprime(i, k) = 0._kind_phys
+        qv_star(i, k) = 0._kind_phys
+
+        ql(i, k) = 0._kind_phys
+        ql_0(i, k) = 0._kind_phys
+        ql_05(i, k) = 0._kind_phys
+        ql_prime0(i, k) = 0._kind_phys
+        ql_dprime(i, k) = 0._kind_phys
+        ql_star(i, k) = 0._kind_phys
+
+        qi_mm(i, k) = 0._kind_phys
+        qi_0(i, k) = 0._kind_phys
+        qi_05(i, k) = 0._kind_phys
+        qi_prime0(i, k) = 0._kind_phys
+        qi_dprime(i, k) = 0._kind_phys
+        qi_star(i, k) = 0._kind_phys
+
+        nl(i, k) = 0._kind_phys
+        nl_0(i, k) = 0._kind_phys
+        nl_05(i, k) = 0._kind_phys
+        nl_prime0(i, k) = 0._kind_phys
+        nl_dprime(i, k) = 0._kind_phys
+        nl_star(i, k) = 0._kind_phys
+
+        ni(i, k) = 0._kind_phys
+        ni_0(i, k) = 0._kind_phys
+        ni_05(i, k) = 0._kind_phys
+        ni_prime0(i, k) = 0._kind_phys
+        ni_dprime(i, k) = 0._kind_phys
+        ni_star(i, k) = 0._kind_phys
+
+        a_st_0(i, k) = 0._kind_phys
+        a_st_star(i, k) = 0._kind_phys
+
+        al_st(i, k) = 0._kind_phys
+        al_st_0(i, k) = 0._kind_phys
+        al_st_nc(i, k) = 0._kind_phys
+
+        ai_st(i, k) = 0._kind_phys
+        ai_st_0(i, k) = 0._kind_phys
+        ai_st_nc(i, k) = 0._kind_phys
+
+        ql_st(i, k) = 0._kind_phys
+        ql_st_0(i, k) = 0._kind_phys
+
+        qi_st(i, k) = 0._kind_phys
+        qi_st_0(i, k) = 0._kind_phys
+
+        ! Cumulus properties
+        dacudt(i, k) = 0._kind_phys
+        a_cu(i, k) = 0._kind_phys
+
+        ! Adjustment tendency in association with 'positive_moisture'
+        nlten_pwi1(i, k) = 0._kind_phys
+        niten_pwi1(i, k) = 0._kind_phys
+
+        nlten_pwi2(i, k) = 0._kind_phys
+        niten_pwi2(i, k) = 0._kind_phys
+
+        A_T_adj(i, k) = 0._kind_phys
+        A_qv_adj(i, k) = 0._kind_phys
+        A_ql_adj(i, k) = 0._kind_phys
+        A_qi_adj(i, k) = 0._kind_phys
+        A_nl_adj(i, k) = 0._kind_phys
+        A_ni_adj(i, k) = 0._kind_phys
+
+        qvadj(i, k) = 0._kind_phys
+        qladj(i, k) = 0._kind_phys
+        qiadj(i, k) = 0._kind_phys
+
+        ! Adjustment tendency in association with 'instratus_condensate'
+        QQw1(i, k) = 0._kind_phys
+        QQi1(i, k) = 0._kind_phys
+        QQw2(i, k) = 0._kind_phys
+        QQi2(i, k) = 0._kind_phys
+
+        QQnl1(i, k) = 0._kind_phys
+        QQni1(i, k) = 0._kind_phys
+        QQnl2(i, k) = 0._kind_phys
+        QQni2(i, k) = 0._kind_phys
+
+        ! Macrophysical process tendency variables
+        QQ(i, k) = 0._kind_phys
+        QQw(i, k) = 0._kind_phys
+        QQi(i, k) = 0._kind_phys
+        QQnl(i, k) = 0._kind_phys
+        QQni(i, k) = 0._kind_phys
+        ACnl(i, k) = 0._kind_phys
+        ACni(i, k) = 0._kind_phys
+
+        QQw_prev(i, k) = 0._kind_phys
+        QQi_prev(i, k) = 0._kind_phys
+        QQnl_prev(i, k) = 0._kind_phys
+        QQni_prev(i, k) = 0._kind_phys
+
+        QQw_prog(i, k) = 0._kind_phys
+        QQi_prog(i, k) = 0._kind_phys
+        QQnl_prog(i, k) = 0._kind_phys
+        QQni_prog(i, k) = 0._kind_phys
+
+        QQ_final(i, k) = 0._kind_phys
+        QQw_final(i, k) = 0._kind_phys
+        QQi_final(i, k) = 0._kind_phys
+        QQnl_final(i, k) = 0._kind_phys
+        QQni_final(i, k) = 0._kind_phys
+
+        QQw_all(i, k) = 0._kind_phys
+        QQi_all(i, k) = 0._kind_phys
+        QQnl_all(i, k) = 0._kind_phys
+        QQni_all(i, k) = 0._kind_phys
+
+        ! Coefficient for computing QQ and related processes
+        U(i, k) = 0._kind_phys
+        U_nc(i, k) = 0._kind_phys
+        G_nc(i, k) = 0._kind_phys
+        F_nc(i, k) = 0._kind_phys
+
+        ! ---------------------------------- !
+        ! Compute cumulus-related properties !
+        ! ---------------------------------- !
+        if (k >= top_lev) then
+          dacudt(i, k) = (concld(i, k) - concld_old(i, k))/dtime
+        end if
+
+        ! ---------------------------------------------------------------------- !
+        ! set to zero for levels above
+        ! ---------------------------------------------------------------------- !
+        if (k < top_lev) then
+          ql_inout(i, k) = 0._kind_phys
+          qi_inout(i, k) = 0._kind_phys
+          nl_inout(i, k) = 0._kind_phys
+          ni_inout(i, k) = 0._kind_phys
+        end if
+
+        ! ---------------------------------------------------------------------- !
+        ! Check if input non-cumulus pixels satisfie a non-negative constraint.  !
+        ! If not, force all water vapor substances to be positive in all layers. !
+        ! We should use 'old' cumulus properties for this routine.               !
+        ! ---------------------------------------------------------------------- !
+        T1(i, k) = t_inout(i, k)
+        qv1(i, k) = qv_inout(i, k)
+        ql1(i, k) = ql_inout(i, k)
+        qi1(i, k) = qi_inout(i, k)
+        nl1(i, k) = nl_inout(i, k)
+        ni1(i, k) = ni_inout(i, k)
+      end do
+    end do
+
+    call positive_moisture(ncol, pver, top_lev, dtime, qmin_q, qmin_l, qmin_i, pdel, &
+                           qv1, ql1, qi1, T1, qvten_pwi1, qlten_pwi1, &
+                           qiten_pwi1, Tten_pwi1, do_cldice, diag)
+
+    ! Per point: droplet and crystal numbers of empty layers, then the
+    ! 'in-stratus condensate amount constraint' and the '_05' state.
+    !$acc parallel loop gang vector collapse(2) default(present) private(ierr)
+    do k = top_lev, pver
+      do i = 1, ncol
+        if (ql1(i, k) .lt. qsmall) then
+          nlten_pwi1(i, k) = -nl1(i, k)/dtime
+          nl1(i, k) = 0._kind_phys
+        end if
+        if (qi1(i, k) .lt. qsmall) then
+          niten_pwi1(i, k) = -ni1(i, k)/dtime
+          ni1(i, k) = 0._kind_phys
+        end if
+
+        ! ------------------------------------------------------------- !
+        ! Impose 'in-stratus condensate amount constraint'              !
+        ! such that it is bounded by two limiting values.               !
+        ! This should also use 'old' cumulus properties since it is     !
+        ! before applying external forcings.                            !
+        ! Below 'QQw1,QQi1' are effective adjustive condensation        !
+        ! Although this process also involves freezing of cloud         !
+        ! liquid into ice, they can be and only can be expressed        !
+        ! in terms of effective condensation.                           !
+        ! ------------------------------------------------------------- !
+        call instratus_condensate(pmid(i, k), T1(i, k), qv1(i, k), ql1(i, k), qi1(i, k), &
+                                  ni1(i, k), concld_old(i, k), landfrac(i), snowh(i), &
+                                  rhmaxi_c, rhmini_c, rhminl_c, rhminl_adj_land_c, rhminh_c, &
+                                  T_0(i, k), qv_0(i, k), ql_0(i, k), qi_0(i, k), &
+                                  al_st_0(i, k), ai_st_0(i, k), ql_st_0(i, k), qi_st_0(i, k), ierr)
+        if (ierr == 1) diag(diag_instratus_case1) = 1
+        if (ierr == 2) diag(diag_instratus_case2) = 1
+        a_st_0(i, k) = max(al_st_0(i, k), ai_st_0(i, k))
+        QQw1(i, k) = (ql_0(i, k) - ql1(i, k))/dtime
+        QQi1(i, k) = (qi_0(i, k) - qi1(i, k))/dtime
+        ! -------------------------------------------------- !
+        ! Reduce droplet concentration if evaporation occurs !
+        ! Set a limit such that negative state not happens.  !
+        ! -------------------------------------------------- !
         if (QQw1(i, k) <= 0._kind_phys) then
           if (ql1(i, k) .gt. qsmall) then
             QQnl1(i, k) = QQw1(i, k)*nl1(i, k)/ql1(i, k)
@@ -868,27 +910,27 @@ contains
             QQni1(i, k) = 0._kind_phys
           end if
         end if
+        nl_0(i, k) = max(0._kind_phys, nl1(i, k) + QQnl1(i, k)*dtime)
+        ni_0(i, k) = max(0._kind_phys, ni1(i, k) + QQni1(i, k)*dtime)
+
+        ! ----------------------------------------------------------------------------- !
+        ! Check if non-cumulus pixels of '_05' state satisfies non-negative constraint. !
+        ! If not, force all water substances of '_05' state to be positive by imposing  !
+        ! adjustive advection. We should use 'new' cumulus properties for this routine. !
+        ! ----------------------------------------------------------------------------- !
+
+        T_05(i, k) = T_0(i, k) + (ttend(i, k) + CC_T_loc(i, k))*dtime
+        qv_05(i, k) = qv_0(i, k) + (qtend(i, k) + CC_qv_loc(i, k))*dtime
+        ql_05(i, k) = ql_0(i, k) + (lmitend(i, k) + CC_ql_loc(i, k))*dtime
+        qi_05(i, k) = qi_0(i, k) + (itend(i, k) + CC_qi_loc(i, k))*dtime
+        nl_05(i, k) = max(0._kind_phys, nl_0(i, k) + (nltend(i, k) + CC_nl_loc(i, k))*dtime)
+        ni_05(i, k) = max(0._kind_phys, ni_0(i, k) + (nitend(i, k) + CC_ni_loc(i, k))*dtime)
       end do
     end do
-    nl_0(:ncol, top_lev:) = max(0._kind_phys, nl1(:ncol, top_lev:) + QQnl1(:ncol, top_lev:)*dtime)
-    ni_0(:ncol, top_lev:) = max(0._kind_phys, ni1(:ncol, top_lev:) + QQni1(:ncol, top_lev:)*dtime)
 
-    ! ----------------------------------------------------------------------------- !
-    ! Check if non-cumulus pixels of '_05' state satisfies non-negative constraint. !
-    ! If not, force all water substances of '_05' state to be positive by imposing  !
-    ! adjustive advection. We should use 'new' cumulus properties for this routine. !
-    ! ----------------------------------------------------------------------------- !
-
-    T_05(:ncol, top_lev:) = T_0(:ncol, top_lev:) + (ttend(:ncol, top_lev:) + CC_T_loc(:ncol, top_lev:))*dtime
-    qv_05(:ncol, top_lev:) = qv_0(:ncol, top_lev:) + (qtend(:ncol, top_lev:) + CC_qv_loc(:ncol, top_lev:))*dtime
-    ql_05(:ncol, top_lev:) = ql_0(:ncol, top_lev:) + (lmitend(:ncol, top_lev:) + CC_ql_loc(:ncol, top_lev:))*dtime
-    qi_05(:ncol, top_lev:) = qi_0(:ncol, top_lev:) + (itend(:ncol, top_lev:) + CC_qi_loc(:ncol, top_lev:))*dtime
-    nl_05(:ncol, top_lev:) = max(0._kind_phys, nl_0(:ncol, top_lev:) + (nltend(:ncol, top_lev:) + CC_nl_loc(:ncol, top_lev:))*dtime)
-    ni_05(:ncol, top_lev:) = max(0._kind_phys, ni_0(:ncol, top_lev:) + (nitend(:ncol, top_lev:) + CC_ni_loc(:ncol, top_lev:))*dtime)
-
-    call positive_moisture(ncol, dtime, qmin1, qmin2, qmin3, pdel, &
+    call positive_moisture(ncol, pver, top_lev, dtime, qmin_q, qmin_l, qmin_i, pdel, &
                            qv_05, ql_05, qi_05, T_05, A_qv_adj, &
-                           A_ql_adj, A_qi_adj, A_T_adj, do_cldice)
+                           A_ql_adj, A_qi_adj, A_T_adj, do_cldice, diag)
 
     ! -------------------------------------------------------------- !
     ! Define reference state at the first iteration. This will be    !
@@ -903,31 +945,34 @@ contains
     ! when computing limiters for (Q,P,E).                           !
     ! -------------------------------------------------------------- !
 
-    ! -------------------------------------------------------------- !
-    ! Define variables at the reference state of the first iteration !
-    ! -------------------------------------------------------------- !
+    !$acc parallel loop gang vector collapse(2) default(present) private(Twb_s, esat_s)
+    do k = top_lev, pver
+      do i = 1, ncol
+        ! -------------------------------------------------------------- !
+        ! Define variables at the reference state of the first iteration !
+        ! -------------------------------------------------------------- !
+        T_loc(i, k) = T_0(i, k)
+        qv(i, k) = qv_0(i, k)
+        ql(i, k) = ql_0(i, k)
+        qi_mm(i, k) = qi_0(i, k)
+        al_st(i, k) = al_st_0(i, k)
+        ai_st(i, k) = ai_st_0(i, k)
+        ql_st(i, k) = ql_st_0(i, k)
+        qi_st(i, k) = qi_st_0(i, k)
+        nl(i, k) = nl_0(i, k)
+        ni(i, k) = ni_0(i, k)
 
-    T_loc(:ncol, top_lev:) = T_0(:ncol, top_lev:)
-    qv(:ncol, top_lev:) = qv_0(:ncol, top_lev:)
-    ql(:ncol, top_lev:) = ql_0(:ncol, top_lev:)
-    qi_mm(:ncol, top_lev:) = qi_0(:ncol, top_lev:)
-    al_st(:ncol, top_lev:) = al_st_0(:ncol, top_lev:)
-    ai_st(:ncol, top_lev:) = ai_st_0(:ncol, top_lev:)
-    ql_st(:ncol, top_lev:) = ql_st_0(:ncol, top_lev:)
-    qi_st(:ncol, top_lev:) = qi_st_0(:ncol, top_lev:)
-    nl(:ncol, top_lev:) = nl_0(:ncol, top_lev:)
-    ni(:ncol, top_lev:) = ni_0(:ncol, top_lev:)
+        ! Wet-bulb and saturation humidity of the '_05' state (findsp_vc per point)
+        call findsp(qv_05(i, k), T_05(i, k), pmid(i, k), .false., &
+                    Twb_s, qvwb_aw(i, k), fstat(i, k))
+        if (fstat(i, k) == 2 .or. fstat(i, k) == 8) diag(diag_findsp) = 1
+        call qsat_water(T_05(i, k), pmid(i, k), esat_s, qsat_a(i, k))
+      end do
+    end do
 
     ! -------------------------- !
     ! Main iterative computation !
     ! -------------------------- !
-
-    do k = top_lev, pver
-      call findsp_vc(qv_05(:ncol, k), T_05(:ncol, k), pmid(:ncol, k), .false., &
-                     Twb_aw(:ncol), qvwb_aw(:ncol, k), errmsg, errflg)
-      if (errflg /= 0) return
-      call qsat_water(T_05(1:ncol, k), pmid(1:ncol, k), esat_a(1:ncol), qsat_a(1:ncol, k), ncol)
-    end do
 
     do iter = 1, niter
 
@@ -935,69 +980,69 @@ contains
       ! Initialize array within the iteration loop !
       ! ------------------------------------------ !
 
-      QQ(:, :) = 0._kind_phys
-      QQw(:, :) = 0._kind_phys
-      QQi(:, :) = 0._kind_phys
-      QQnl(:, :) = 0._kind_phys
-      QQni(:, :) = 0._kind_phys
-      QQw2(:, :) = 0._kind_phys
-      QQi2(:, :) = 0._kind_phys
-      QQnl2(:, :) = 0._kind_phys
-      QQni2(:, :) = 0._kind_phys
-      nlten_pwi2(:, :) = 0._kind_phys
-      niten_pwi2(:, :) = 0._kind_phys
-      ACnl(:, :) = 0._kind_phys
-      ACni(:, :) = 0._kind_phys
-      aa(:, :) = 0._kind_phys
-      bb(:, :) = 0._kind_phys
-
-      do k = top_lev, pver
-        call qsat_water(T_loc(1:ncol, k), pmid(1:ncol, k), esat_b(1:ncol), qsat_b(1:ncol), ncol, dqsdt=dqsdT_b(1:ncol))
-        if (iter == 1) then
-          a_cu(:ncol, k) = concld_old(:ncol, k)
-        else
-          a_cu(:ncol, k) = concld(:ncol, k)
-        end if
+      !$acc parallel loop gang vector collapse(2) default(present)
+      do k = 1, pver
         do i = 1, ncol
-          U(i, k) = qv(i, k)/qsat_b(i)
-          U_nc(i, k) = U(i, k)
+          QQ(i, k) = 0._kind_phys
+          QQw(i, k) = 0._kind_phys
+          QQi(i, k) = 0._kind_phys
+          QQnl(i, k) = 0._kind_phys
+          QQni(i, k) = 0._kind_phys
+          QQw2(i, k) = 0._kind_phys
+          QQi2(i, k) = 0._kind_phys
+          QQnl2(i, k) = 0._kind_phys
+          QQni2(i, k) = 0._kind_phys
+          nlten_pwi2(i, k) = 0._kind_phys
+          niten_pwi2(i, k) = 0._kind_phys
+          ACnl(i, k) = 0._kind_phys
+          ACni(i, k) = 0._kind_phys
         end do
-        !REMOVECAM: this is no longer needed when CAM is retired and pcols no longer exists
-        al_st_nc(:, k) = 0._kind_phys
-        G_nc(:, k) = 0._kind_phys
-        !REMOVECAM_END
-        if (CAMstfrac) then
-          call astG_RHU(U_nc(:ncol, k), pmid(:ncol, k), qv(:ncol, k), landfrac(:ncol), snowh(:ncol), &
-                        al_st_nc(:ncol, k), G_nc(:ncol, k), ncol, &
-                        rhminl_in=rhminl_arr(:ncol, k), rhminl_adj_land_in=rhminl_adj_land_arr(:ncol, k), &
-                        rhminh_in=rhminh_arr(:ncol, k))
-        else
-          call astG_PDF(U_nc(:ncol, k), pmid(:ncol, k), qv(:ncol, k), landfrac(:ncol), snowh(:ncol), &
-                        al_st_nc(:ncol, k), G_nc(:ncol, k), ncol, &
-                        rhminl_in=rhminl_arr(:ncol, k), rhminl_adj_land_in=rhminl_adj_land_arr(:ncol, k), &
-                        rhminh_in=rhminh_arr(:ncol, k))
-        end if
-        !REMOVECAM: this is no longer needed when CAM is retired and pcols no longer exists
-        ai_st_nc(:, k) = 0._kind_phys
-        !REMOVECAM_END
-        call aist_vector(qv(:ncol, k), T_loc(:ncol, k), pmid(:ncol, k), qi_mm(:ncol, k), ni(:ncol, k), &
-                         landfrac(:ncol), snowh(:ncol), ai_st_nc(:ncol, k), ncol, &
-                         rhmaxi_in=rhmaxi_arr(:ncol, k), rhmini_in=rhmini_arr(:ncol, k), &
-                         rhminl_in=rhminl_arr(:ncol, k), rhminl_adj_land_in=rhminl_adj_land_arr(:ncol, k), &
-                         rhminh_in=rhminh_arr(:ncol, k))
+      end do
 
-        ai_st(:ncol, k) = (1._kind_phys - a_cu(:ncol, k))*ai_st_nc(:ncol, k)
-        al_st(:ncol, k) = (1._kind_phys - a_cu(:ncol, k))*al_st_nc(:ncol, k)
-
+      !$acc parallel loop gang vector collapse(2) default(present) &
+      !$acc   private(esat_s, qsat_s, dqsdT_s, alpha, beta, betast, gammal, gammai, &
+      !$acc           A_Tc, A_qt, C_Tc, C_qt, dTcdt, dqtdt, dqtstldt, dqidt, dqlstdt, dalstdt, &
+      !$acc           anic, GG, aa, bb, QQmax, QQmin, QQwmin, QQimin, singular)
+      do k = top_lev, pver
         do i = 1, ncol
+          call qsat_water(T_loc(i, k), pmid(i, k), esat_s, qsat_s, dqsdt=dqsdT_s)
+          if (iter == 1) then
+            a_cu(i, k) = concld_old(i, k)
+          else
+            a_cu(i, k) = concld(i, k)
+          end if
+          U(i, k) = qv(i, k)/qsat_s
+          U_nc(i, k) = U(i, k)
+          !REMOVECAM: this is no longer needed when CAM is retired and pcols no longer exists
+          al_st_nc(i, k) = 0._kind_phys
+          G_nc(i, k) = 0._kind_phys
+          !REMOVECAM_END
+          if (CAMstfrac) then
+            call astG_RHU_single(U_nc(i, k), pmid(i, k), qv(i, k), landfrac(i), snowh(i), &
+                                 al_st_nc(i, k), G_nc(i, k), &
+                                 rhminl=rhminl_c, rhminl_adj_land=rhminl_adj_land_c, rhminh=rhminh_c)
+          else
+            call astG_PDF_single(U_nc(i, k), pmid(i, k), qv(i, k), landfrac(i), snowh(i), &
+                                 al_st_nc(i, k), G_nc(i, k), &
+                                 rhminl=rhminl_c, rhminl_adj_land=rhminl_adj_land_c, rhminh=rhminh_c)
+          end if
+          !REMOVECAM: this is no longer needed when CAM is retired and pcols no longer exists
+          ai_st_nc(i, k) = 0._kind_phys
+          !REMOVECAM_END
+          call aist_point(qv(i, k), T_loc(i, k), pmid(i, k), qi_mm(i, k), ni(i, k), &
+                          landfrac(i), snowh(i), ai_st_nc(i, k), &
+                          rhmaxi_c, rhmini_c, rhminl_c, rhminl_adj_land_c, rhminh_c)
+
+          ai_st(i, k) = (1._kind_phys - a_cu(i, k))*ai_st_nc(i, k)
+          al_st(i, k) = (1._kind_phys - a_cu(i, k))*al_st_nc(i, k)
 
           ! -------------------------------------------------------- !
           ! Compute basic thermodynamic coefficients for computing Q !
           ! -------------------------------------------------------- !
 
-          alpha = 1._kind_phys/qsat_b(i)
-          beta = dqsdT_b(i)*(qv(i, k)/qsat_b(i)**2)
-          betast = alpha*dqsdT_b(i)
+          alpha = 1._kind_phys/qsat_s
+          beta = dqsdT_s*(qv(i, k)/qsat_s**2)
+          betast = alpha*dqsdT_s
           gammal = alpha + (latvap/cpair)*beta
           gammai = alpha + ((latvap + latice)/cpair)*beta
           A_Tc   =  ttend(i,k)+A_T_adj(i,k)-&
@@ -1019,7 +1064,8 @@ contains
           aa(2, 2) = (latvap/cpair)*betast*cc*ql_st(i, k)
           bb(1, 1) = alpha*dqtdt - beta*dTcdt - gammai*dqidt - GG*al_st_nc(i, k)*dacudt(i, k) + F_nc(i, k)
           bb(2, 1) = alpha*dqtstldt - betast*(dTcdt + ((latvap + latice)/cpair)*dqidt)
-          call gaussj(aa(1:2, 1:2), 2, 2, bb(1:2, 1), 1, 1)
+          call gaussj(aa, 2, 2, bb, 1, 1, singular)
+          if (singular) diag(diag_gaussj_singular) = 1
           dqlstdt = bb(1, 1)
           dalstdt = bb(2, 1)
           QQ(i, k) = al_st(i, k)*dqlstdt + cc*ql_st(i, k)*dalstdt - (lmitend(i, k) + A_ql_adj(i, k) + CC_ql_loc(i, k))
@@ -1033,7 +1079,7 @@ contains
           ! ------------------------------------------------------------
 
           if (QQ(i, k) >= 0._kind_phys) then
-            QQmax = (qv_05(i, k) - qmin(ixq))/dtime ! For ghost cumulus & semi-ghost ice stratus
+            QQmax = (qv_05(i, k) - qmin_q)/dtime ! For ghost cumulus & semi-ghost ice stratus
             QQmax = max(0._kind_phys, QQmax)
             QQ(i, k) = min(QQ(i, k), QQmax)
             QQw(i, k) = QQ(i, k)
@@ -1085,63 +1131,65 @@ contains
       ! Note that 'ramda = 0.5 with niter = 2' can mimic                     !
       ! -------------------------------------------------------------------- !
 
-      if (iter == 1) then
-        QQw_prev(:ncol, top_lev:) = QQw(:ncol, top_lev:)
-        QQi_prev(:ncol, top_lev:) = QQi(:ncol, top_lev:)
-        QQnl_prev(:ncol, top_lev:) = QQnl(:ncol, top_lev:)
-        QQni_prev(:ncol, top_lev:) = QQni(:ncol, top_lev:)
-      end if
-
-      QQw_prog(:ncol, top_lev:) = ramda*QQw(:ncol, top_lev:) + (1._kind_phys - ramda)*QQw_prev(:ncol, top_lev:)
-      QQi_prog(:ncol, top_lev:) = ramda*QQi(:ncol, top_lev:) + (1._kind_phys - ramda)*QQi_prev(:ncol, top_lev:)
-      QQnl_prog(:ncol, top_lev:) = ramda*QQnl(:ncol, top_lev:) + (1._kind_phys - ramda)*QQnl_prev(:ncol, top_lev:)
-      QQni_prog(:ncol, top_lev:) = ramda*QQni(:ncol, top_lev:) + (1._kind_phys - ramda)*QQni_prev(:ncol, top_lev:)
-
-      QQw_prev(:ncol, top_lev:) = QQw_prog(:ncol, top_lev:)
-      QQi_prev(:ncol, top_lev:) = QQi_prog(:ncol, top_lev:)
-      QQnl_prev(:ncol, top_lev:) = QQnl_prog(:ncol, top_lev:)
-      QQni_prev(:ncol, top_lev:) = QQni_prog(:ncol, top_lev:)
-
-      ! -------------------------------------------------------- !
-      ! Compute final prognostic state on which final diagnostic !
-      ! in-stratus condensate adjustment is applied in the below.!
-      ! Important : I must check whether there are any external  !
-      !             advective forcings of 'A_nl(i,k),A_ni(i,k)'. !
-      !             Even they are (i.e., advection of aerosol),  !
-      !             actual droplet activation will be performd   !
-      !             in microphysics, so it will be completely    !
-      !             reasonable to 'A_nl(i,k)=A_ni(i,k)=0'.       !
-      ! -------------------------------------------------------- !
-
+      !$acc parallel loop gang vector collapse(2) default(present)
       do k = top_lev, pver
-      do i = 1, ncol
-        T_prime0(i, k) = T_0(i, k) + dtime*(ttend(i, k) + A_T_adj(i, k) + CC_T_loc(i, k) + &
-                                            (latvap*QQw_prog(i, k) + (latvap + latice)*QQi_prog(i, k))/cpair)
-        qv_prime0(i, k) = qv_0(i, k) + dtime*(qtend(i, k) + A_qv_adj(i, k) + CC_qv_loc(i, k) - QQw_prog(i, k) - QQi_prog(i, k))
-        ql_prime0(i, k) = ql_0(i, k) + dtime*(lmitend(i, k) + A_ql_adj(i, k) + CC_ql_loc(i, k) + QQw_prog(i, k))
-        qi_prime0(i, k) = qi_0(i, k) + dtime*(itend(i, k) + A_qi_adj(i, k) + CC_qi_loc(i, k) + QQi_prog(i, k))
-        nl_prime0(i, k) = max(0._kind_phys, nl_0(i, k) + dtime*(nltend(i, k) + CC_nl_loc(i, k) + QQnl_prog(i, k)))
-        ni_prime0(i, k) = max(0._kind_phys, ni_0(i, k) + dtime*(nitend(i, k) + CC_ni_loc(i, k) + QQni_prog(i, k)))
-        if (ql_prime0(i, k) .lt. qsmall) nl_prime0(i, k) = 0._kind_phys
-        if (qi_prime0(i, k) .lt. qsmall) ni_prime0(i, k) = 0._kind_phys
+        do i = 1, ncol
+          if (iter == 1) then
+            QQw_prev(i, k) = QQw(i, k)
+            QQi_prev(i, k) = QQi(i, k)
+            QQnl_prev(i, k) = QQnl(i, k)
+            QQni_prev(i, k) = QQni(i, k)
+          end if
+
+          QQw_prog(i, k) = ramda*QQw(i, k) + (1._kind_phys - ramda)*QQw_prev(i, k)
+          QQi_prog(i, k) = ramda*QQi(i, k) + (1._kind_phys - ramda)*QQi_prev(i, k)
+          QQnl_prog(i, k) = ramda*QQnl(i, k) + (1._kind_phys - ramda)*QQnl_prev(i, k)
+          QQni_prog(i, k) = ramda*QQni(i, k) + (1._kind_phys - ramda)*QQni_prev(i, k)
+
+          QQw_prev(i, k) = QQw_prog(i, k)
+          QQi_prev(i, k) = QQi_prog(i, k)
+          QQnl_prev(i, k) = QQnl_prog(i, k)
+          QQni_prev(i, k) = QQni_prog(i, k)
+
+          ! -------------------------------------------------------- !
+          ! Compute final prognostic state on which final diagnostic !
+          ! in-stratus condensate adjustment is applied in the below.!
+          ! Important : I must check whether there are any external  !
+          !             advective forcings of 'A_nl(i,k),A_ni(i,k)'. !
+          !             Even they are (i.e., advection of aerosol),  !
+          !             actual droplet activation will be performd   !
+          !             in microphysics, so it will be completely    !
+          !             reasonable to 'A_nl(i,k)=A_ni(i,k)=0'.       !
+          ! -------------------------------------------------------- !
+
+          T_prime0(i, k) = T_0(i, k) + dtime*(ttend(i, k) + A_T_adj(i, k) + CC_T_loc(i, k) + &
+                                              (latvap*QQw_prog(i, k) + (latvap + latice)*QQi_prog(i, k))/cpair)
+          qv_prime0(i, k) = qv_0(i, k) + dtime*(qtend(i, k) + A_qv_adj(i, k) + CC_qv_loc(i, k) - QQw_prog(i, k) - QQi_prog(i, k))
+          ql_prime0(i, k) = ql_0(i, k) + dtime*(lmitend(i, k) + A_ql_adj(i, k) + CC_ql_loc(i, k) + QQw_prog(i, k))
+          qi_prime0(i, k) = qi_0(i, k) + dtime*(itend(i, k) + A_qi_adj(i, k) + CC_qi_loc(i, k) + QQi_prog(i, k))
+          nl_prime0(i, k) = max(0._kind_phys, nl_0(i, k) + dtime*(nltend(i, k) + CC_nl_loc(i, k) + QQnl_prog(i, k)))
+          ni_prime0(i, k) = max(0._kind_phys, ni_0(i, k) + dtime*(nitend(i, k) + CC_ni_loc(i, k) + QQni_prog(i, k)))
+          if (ql_prime0(i, k) .lt. qsmall) nl_prime0(i, k) = 0._kind_phys
+          if (qi_prime0(i, k) .lt. qsmall) ni_prime0(i, k) = 0._kind_phys
+
+          ! -------------------------------------------------- !
+          ! Perform diagnostic 'positive_moisture' constraint. !
+          ! -------------------------------------------------- !
+
+          T_dprime(i, k) = T_prime0(i, k)
+          qv_dprime(i, k) = qv_prime0(i, k)
+          ql_dprime(i, k) = ql_prime0(i, k)
+          qi_dprime(i, k) = qi_prime0(i, k)
+          nl_dprime(i, k) = nl_prime0(i, k)
+          ni_dprime(i, k) = ni_prime0(i, k)
+        end do
       end do
-      end do
 
-      ! -------------------------------------------------- !
-      ! Perform diagnostic 'positive_moisture' constraint. !
-      ! -------------------------------------------------- !
-
-      T_dprime(:ncol, top_lev:) = T_prime0(:ncol, top_lev:)
-      qv_dprime(:ncol, top_lev:) = qv_prime0(:ncol, top_lev:)
-      ql_dprime(:ncol, top_lev:) = ql_prime0(:ncol, top_lev:)
-      qi_dprime(:ncol, top_lev:) = qi_prime0(:ncol, top_lev:)
-      nl_dprime(:ncol, top_lev:) = nl_prime0(:ncol, top_lev:)
-      ni_dprime(:ncol, top_lev:) = ni_prime0(:ncol, top_lev:)
-
-      call positive_moisture(ncol, dtime, qmin1, qmin2, qmin3, pdel, &
+      call positive_moisture(ncol, pver, top_lev, dtime, qmin_q, qmin_l, qmin_i, pdel, &
                              qv_dprime, ql_dprime, qi_dprime, T_dprime, &
-                             qvten_pwi2, qlten_pwi2, qiten_pwi2, Tten_pwi2, do_cldice)
+                             qvten_pwi2, qlten_pwi2, qiten_pwi2, Tten_pwi2, do_cldice, diag)
 
+      !$acc parallel loop gang vector collapse(2) default(present) private(ierr)
       do k = top_lev, pver
         do i = 1, ncol
           if (ql_dprime(i, k) .lt. qsmall) then
@@ -1152,47 +1200,41 @@ contains
             niten_pwi2(i, k) = -ni_dprime(i, k)/dtime
             ni_dprime(i, k) = 0._kind_phys
           end if
-        end do
-      end do
 
-      ! -------------------------------------------------------------- !
-      ! Add tendency associated with detrainment of cumulus condensate !
-      ! This tendency is not used in computing Q                       !
-      ! Since D_ql,D_qi,D_nl,D_ni > 0, don't need to worry about       !
-      ! negative scalar.                                               !
-      ! This tendency is not reflected into Fzs2, which is OK.         !
-      ! -------------------------------------------------------------- !
+          ! -------------------------------------------------------------- !
+          ! Add tendency associated with detrainment of cumulus condensate !
+          ! This tendency is not used in computing Q                       !
+          ! Since D_ql,D_qi,D_nl,D_ni > 0, don't need to worry about       !
+          ! negative scalar.                                               !
+          ! This tendency is not reflected into Fzs2, which is OK.         !
+          ! -------------------------------------------------------------- !
 
-      T_dprime(:ncol, top_lev:) = T_dprime(:ncol, top_lev:) + dlf_T(:ncol, top_lev:)*dtime
-      qv_dprime(:ncol, top_lev:) = qv_dprime(:ncol, top_lev:) + dlf_qv(:ncol, top_lev:)*dtime
-      ql_dprime(:ncol, top_lev:) = ql_dprime(:ncol, top_lev:) + dlf_ql(:ncol, top_lev:)*dtime
-      qi_dprime(:ncol, top_lev:) = qi_dprime(:ncol, top_lev:) + dlf_qi(:ncol, top_lev:)*dtime
-      nl_dprime(:ncol, top_lev:) = nl_dprime(:ncol, top_lev:) + dlf_nl(:ncol, top_lev:)*dtime
-      ni_dprime(:ncol, top_lev:) = ni_dprime(:ncol, top_lev:) + dlf_ni(:ncol, top_lev:)*dtime
+          T_dprime(i, k) = T_dprime(i, k) + dlf_T(i, k)*dtime
+          qv_dprime(i, k) = qv_dprime(i, k) + dlf_qv(i, k)*dtime
+          ql_dprime(i, k) = ql_dprime(i, k) + dlf_ql(i, k)*dtime
+          qi_dprime(i, k) = qi_dprime(i, k) + dlf_qi(i, k)*dtime
+          nl_dprime(i, k) = nl_dprime(i, k) + dlf_nl(i, k)*dtime
+          ni_dprime(i, k) = ni_dprime(i, k) + dlf_ni(i, k)*dtime
 
-      ! ---------------------------------------------------------- !
-      ! Impose diagnostic upper and lower limits on the in-stratus !
-      ! condensate amount. This produces a final equilibrium state !
-      ! at the end of each iterative process.                      !
-      ! ---------------------------------------------------------- !
+          ! ---------------------------------------------------------- !
+          ! Impose diagnostic upper and lower limits on the in-stratus !
+          ! condensate amount. This produces a final equilibrium state !
+          ! at the end of each iterative process.                      !
+          ! ---------------------------------------------------------- !
 
-      do k = top_lev, pver
-        call instratus_condensate(ncol, k, pmid(:, k), &
-                                  T_dprime(:, k), qv_dprime(:, k), ql_dprime(:, k), qi_dprime(:, k), &
-                                  ni_dprime(:, k), &
-                                  concld(:, k), zeros(:, k), zeros(:, k), &
-                                  zeros(:, k), zeros(:, k), zeros(:, k), &
-                                  landfrac, snowh, &
-                                rhmaxi_arr(:, k), rhmini_arr(:, k), rhminl_arr(:, k), rhminl_adj_land_arr(:, k), rhminh_arr(:, k), &
-                                  T_star(:, k), qv_star(:, k), ql_star(:, k), qi_star(:, k), &
-                                  alst(:, k), aist(:, k), qlst(:, k), qist(:, k))
-        a_st_star(:ncol, k) = max(alst(:ncol, k), aist(:ncol, k))
-        QQw2(:ncol, k) = (ql_star(:ncol, k) - ql_dprime(:ncol, k))/dtime
-        QQi2(:ncol, k) = (qi_star(:ncol, k) - qi_dprime(:ncol, k))/dtime
-        ! -------------------------------------------------- !
-        ! Reduce droplet concentration if evaporation occurs !
-        ! -------------------------------------------------- !
-        do i = 1, ncol
+          call instratus_condensate(pmid(i, k), T_dprime(i, k), qv_dprime(i, k), ql_dprime(i, k), &
+                                    qi_dprime(i, k), ni_dprime(i, k), concld(i, k), landfrac(i), snowh(i), &
+                                    rhmaxi_c, rhmini_c, rhminl_c, rhminl_adj_land_c, rhminh_c, &
+                                    T_star(i, k), qv_star(i, k), ql_star(i, k), qi_star(i, k), &
+                                    alst(i, k), aist(i, k), qlst(i, k), qist(i, k), ierr)
+          if (ierr == 1) diag(diag_instratus_case1) = 1
+          if (ierr == 2) diag(diag_instratus_case2) = 1
+          a_st_star(i, k) = max(alst(i, k), aist(i, k))
+          QQw2(i, k) = (ql_star(i, k) - ql_dprime(i, k))/dtime
+          QQi2(i, k) = (qi_star(i, k) - qi_dprime(i, k))/dtime
+          ! -------------------------------------------------- !
+          ! Reduce droplet concentration if evaporation occurs !
+          ! -------------------------------------------------- !
           if (QQw2(i, k) <= 0._kind_phys) then
             if (ql_dprime(i, k) >= qsmall) then
               QQnl2(i, k) = QQw2(i, k)*nl_dprime(i, k)/ql_dprime(i, k)
@@ -1209,43 +1251,39 @@ contains
               QQni2(i, k) = 0._kind_phys
             end if
           end if
+          nl_star(i, k) = max(0._kind_phys, nl_dprime(i, k) + QQnl2(i, k)*dtime)
+          ni_star(i, k) = max(0._kind_phys, ni_dprime(i, k) + QQni2(i, k)*dtime)
+
+          ! ------------------------------------------ !
+          ! Final adjustment of droplet concentration. !
+          ! Set # to zero if there is no cloud.        !
+          ! ------------------------------------------ !
+
+          if (ql_star(i, k) .lt. qsmall) then
+            ACnl(i, k) = -nl_star(i, k)/dtime
+            nl_star(i, k) = 0._kind_phys
+          end if
+          if (qi_star(i, k) .lt. qsmall) then
+            ACni(i, k) = -ni_star(i, k)/dtime
+            ni_star(i, k) = 0._kind_phys
+          end if
+
+          ! ----------------------------------------------------- !
+          ! Define equilibrium reference state for next iteration !
+          ! ----------------------------------------------------- !
+
+          T_loc(i, k) = T_star(i, k)
+          qv(i, k) = qv_star(i, k)
+          ql(i, k) = ql_star(i, k)
+          qi_mm(i, k) = qi_star(i, k)
+          al_st(i, k) = alst(i, k)
+          ai_st(i, k) = aist(i, k)
+          ql_st(i, k) = qlst(i, k)
+          qi_st(i, k) = qist(i, k)
+          nl(i, k) = nl_star(i, k)
+          ni(i, k) = ni_star(i, k)
         end do
       end do
-      nl_star(:ncol, top_lev:) = max(0._kind_phys, nl_dprime(:ncol, top_lev:) + QQnl2(:ncol, top_lev:)*dtime)
-      ni_star(:ncol, top_lev:) = max(0._kind_phys, ni_dprime(:ncol, top_lev:) + QQni2(:ncol, top_lev:)*dtime)
-
-      ! ------------------------------------------ !
-      ! Final adjustment of droplet concentration. !
-      ! Set # to zero if there is no cloud.        !
-      ! ------------------------------------------ !
-
-      do k = top_lev, pver
-      do i = 1, ncol
-        if (ql_star(i, k) .lt. qsmall) then
-          ACnl(i, k) = -nl_star(i, k)/dtime
-          nl_star(i, k) = 0._kind_phys
-        end if
-        if (qi_star(i, k) .lt. qsmall) then
-          ACni(i, k) = -ni_star(i, k)/dtime
-          ni_star(i, k) = 0._kind_phys
-        end if
-      end do
-      end do
-
-      ! ----------------------------------------------------- !
-      ! Define equilibrium reference state for next iteration !
-      ! ----------------------------------------------------- !
-
-      T_loc(:ncol, top_lev:) = T_star(:ncol, top_lev:)
-      qv(:ncol, top_lev:) = qv_star(:ncol, top_lev:)
-      ql(:ncol, top_lev:) = ql_star(:ncol, top_lev:)
-      qi_mm(:ncol, top_lev:) = qi_star(:ncol, top_lev:)
-      al_st(:ncol, top_lev:) = alst(:ncol, top_lev:)
-      ai_st(:ncol, top_lev:) = aist(:ncol, top_lev:)
-      ql_st(:ncol, top_lev:) = qlst(:ncol, top_lev:)
-      qi_st(:ncol, top_lev:) = qist(:ncol, top_lev:)
-      nl(:ncol, top_lev:) = nl_star(:ncol, top_lev:)
-      ni(:ncol, top_lev:) = ni_star(:ncol, top_lev:)
 
     end do ! End of 'iter' prognostic iterative computation
 
@@ -1257,183 +1295,217 @@ contains
     ! below final tendencies and [A_T,A_qv,A_ql,A_qi]                          !
     ! ------------------------------------------------------------------------ !
 
-    ! ------------------ !
-    ! Process tendencies !
-    ! ------------------ !
+    !$acc parallel loop gang vector collapse(2) default(present)
+    do k = top_lev, pver
+      do i = 1, ncol
+        ! ------------------ !
+        ! Process tendencies !
+        ! ------------------ !
 
-    QQw_final(:ncol, top_lev:) = QQw_prog(:ncol, top_lev:)
-    QQi_final(:ncol, top_lev:) = QQi_prog(:ncol, top_lev:)
-    QQ_final(:ncol, top_lev:) = QQw_final(:ncol, top_lev:) + QQi_final(:ncol, top_lev:)
-    QQw_all(:ncol, top_lev:) = QQw_prog(:ncol, top_lev:) + QQw1(:ncol, top_lev:) + QQw2(:ncol, top_lev:) + &
-                               qlten_pwi1(:ncol, top_lev:) + qlten_pwi2(:ncol, top_lev:) + A_ql_adj(:ncol, top_lev:)
-    QQi_all(:ncol, top_lev:) = QQi_prog(:ncol, top_lev:) + QQi1(:ncol, top_lev:) + QQi2(:ncol, top_lev:) + &
-                               qiten_pwi1(:ncol, top_lev:) + qiten_pwi2(:ncol, top_lev:) + A_qi_adj(:ncol, top_lev:)
-    QQnl_final(:ncol, top_lev:) = QQnl_prog(:ncol, top_lev:)
-    QQni_final(:ncol, top_lev:) = QQni_prog(:ncol, top_lev:)
-    QQnl_all(:ncol, top_lev:) = QQnl_prog(:ncol, top_lev:) + QQnl1(:ncol, top_lev:) + QQnl2(:ncol, top_lev:) + &
-                       nlten_pwi1(:ncol, top_lev:) + nlten_pwi2(:ncol, top_lev:) + ACnl(:ncol, top_lev:) + A_nl_adj(:ncol, top_lev:)
-    QQni_all(:ncol, top_lev:) = QQni_prog(:ncol, top_lev:) + QQni1(:ncol, top_lev:) + QQni2(:ncol, top_lev:) + &
-                       niten_pwi1(:ncol, top_lev:) + niten_pwi2(:ncol, top_lev:) + ACni(:ncol, top_lev:) + A_ni_adj(:ncol, top_lev:)
-    cmeliq(:ncol, top_lev:) = QQ_final(:ncol, top_lev:)
-    qvadj(:ncol, top_lev:) = qvten_pwi1(:ncol, top_lev:) + qvten_pwi2(:ncol, top_lev:) + A_qv_adj(:ncol, top_lev:)
-    qladj(:ncol, top_lev:) = qlten_pwi1(:ncol, top_lev:) + qlten_pwi2(:ncol, top_lev:) + A_ql_adj(:ncol, top_lev:)
-    qiadj(:ncol, top_lev:) = qiten_pwi1(:ncol, top_lev:) + qiten_pwi2(:ncol, top_lev:) + A_qi_adj(:ncol, top_lev:)
-    qllim(:ncol, top_lev:) = QQw1(:ncol, top_lev:) + QQw2(:ncol, top_lev:)
-    qilim(:ncol, top_lev:) = QQi1(:ncol, top_lev:) + QQi2(:ncol, top_lev:)
+        QQw_final(i, k) = QQw_prog(i, k)
+        QQi_final(i, k) = QQi_prog(i, k)
+        QQ_final(i, k) = QQw_final(i, k) + QQi_final(i, k)
+        QQw_all(i, k) = QQw_prog(i, k) + QQw1(i, k) + QQw2(i, k) + &
+                        qlten_pwi1(i, k) + qlten_pwi2(i, k) + A_ql_adj(i, k)
+        QQi_all(i, k) = QQi_prog(i, k) + QQi1(i, k) + QQi2(i, k) + &
+                        qiten_pwi1(i, k) + qiten_pwi2(i, k) + A_qi_adj(i, k)
+        QQnl_final(i, k) = QQnl_prog(i, k)
+        QQni_final(i, k) = QQni_prog(i, k)
+        QQnl_all(i, k) = QQnl_prog(i, k) + QQnl1(i, k) + QQnl2(i, k) + &
+                         nlten_pwi1(i, k) + nlten_pwi2(i, k) + ACnl(i, k) + A_nl_adj(i, k)
+        QQni_all(i, k) = QQni_prog(i, k) + QQni1(i, k) + QQni2(i, k) + &
+                         niten_pwi1(i, k) + niten_pwi2(i, k) + ACni(i, k) + A_ni_adj(i, k)
+        cmeliq(i, k) = QQ_final(i, k)
+        qvadj(i, k) = qvten_pwi1(i, k) + qvten_pwi2(i, k) + A_qv_adj(i, k)
+        qladj(i, k) = qlten_pwi1(i, k) + qlten_pwi2(i, k) + A_ql_adj(i, k)
+        qiadj(i, k) = qiten_pwi1(i, k) + qiten_pwi2(i, k) + A_qi_adj(i, k)
+        qllim(i, k) = QQw1(i, k) + QQw2(i, k)
+        qilim(i, k) = QQi1(i, k) + QQi2(i, k)
 
-    ! ----------------- !
-    ! Output tendencies !
-    ! ----------------- !
+        ! ----------------- !
+        ! Output tendencies !
+        ! ----------------- !
 
-    tlat(:ncol, top_lev:) = cpair*(T_star(:ncol, top_lev:) - t_inout(:ncol, top_lev:))/dtime - &
-                            cpair*(ttend(:ncol, top_lev:) + CC_T_loc(:ncol, top_lev:))
-    qvlat(:ncol, top_lev:) = (qv_star(:ncol, top_lev:) - qv_inout(:ncol, top_lev:))/dtime - &
-                             (qtend(:ncol, top_lev:) + CC_qv_loc(:ncol, top_lev:))
-    qcten(:ncol, top_lev:) = (ql_star(:ncol, top_lev:) - ql_inout(:ncol, top_lev:))/dtime - &
-                             (lmitend(:ncol, top_lev:) + CC_ql_loc(:ncol, top_lev:))
-    qiten(:ncol, top_lev:) = (qi_star(:ncol, top_lev:) - qi_inout(:ncol, top_lev:))/dtime - &
-                             (itend(:ncol, top_lev:) + CC_qi_loc(:ncol, top_lev:))
-    ncten(:ncol, top_lev:) = (nl_star(:ncol, top_lev:) - nl_inout(:ncol, top_lev:))/dtime - &
-                             (nltend(:ncol, top_lev:) + CC_nl_loc(:ncol, top_lev:))
-    niten(:ncol, top_lev:) = (ni_star(:ncol, top_lev:) - ni_inout(:ncol, top_lev:))/dtime - &
-                             (nitend(:ncol, top_lev:) + CC_ni_loc(:ncol, top_lev:))
+        tlat(i, k) = cpair*(T_star(i, k) - t_inout(i, k))/dtime - &
+                     cpair*(ttend(i, k) + CC_T_loc(i, k))
+        qvlat(i, k) = (qv_star(i, k) - qv_inout(i, k))/dtime - &
+                      (qtend(i, k) + CC_qv_loc(i, k))
+        qcten(i, k) = (ql_star(i, k) - ql_inout(i, k))/dtime - &
+                      (lmitend(i, k) + CC_ql_loc(i, k))
+        qiten(i, k) = (qi_star(i, k) - qi_inout(i, k))/dtime - &
+                      (itend(i, k) + CC_qi_loc(i, k))
+        ncten(i, k) = (nl_star(i, k) - nl_inout(i, k))/dtime - &
+                      (nltend(i, k) + CC_nl_loc(i, k))
+        niten(i, k) = (ni_star(i, k) - ni_inout(i, k))/dtime - &
+                      (nitend(i, k) + CC_ni_loc(i, k))
 
-    ! Sequential (cancellation-collapsed) post-macrophysics droplet number, reproducing
-    ! CAM's state_loc after the macro physics_update: the detrained working number nc plus
-    ! the macro-only tendency, floored as in physics_update. This feeds the equilibrium
-    ! nlwat save so the reference state stays bit-for-bit with CAM, which derives nlwat from
-    ! this collapsed value. Must use the macro-only ncten, i.e. evaluated before the
-    ! combine below.
-    nlwat_bfb(:ncol, top_lev:) = min(1.e10_kind_phys, max(1.e-12_kind_phys, &
-         nc(:ncol, top_lev:) + ncten(:ncol, top_lev:) * dtime))
+        ! Sequential (cancellation-collapsed) post-macrophysics droplet number, reproducing
+        ! CAM's state_loc after the macro physics_update: the detrained working number nc plus
+        ! the macro-only tendency, floored as in physics_update. This feeds the equilibrium
+        ! nlwat save so the reference state stays bit-for-bit with CAM, which derives nlwat from
+        ! this collapsed value. Must use the macro-only ncten, i.e. evaluated before the
+        ! combine below.
+        nlwat_bfb(i, k) = min(1.e10_kind_phys, max(1.e-12_kind_phys, &
+             nc(i, k) + ncten(i, k) * dtime))
 
-    ! Combine the detrainment and macrophysics number tendencies into the single tendency
-    ! that is applied to the pre-detrainment prognostic. Summing the two near-canceling
-    ! tendencies before applying preserves the small net that the sequential update loses
-    ! to round-off at cloud edges (see the nc reconstruction above).
-    ncten(:ncol, top_lev:) = numliq_tend_detrain(:ncol, top_lev:) + ncten(:ncol, top_lev:)
+        ! Combine the detrainment and macrophysics number tendencies into the single tendency
+        ! that is applied to the pre-detrainment prognostic. Summing the two near-canceling
+        ! tendencies before applying preserves the small net that the sequential update loses
+        ! to round-off at cloud edges (see the nc reconstruction above).
+        ncten(i, k) = numliq_tend_detrain(i, k) + ncten(i, k)
 
-    if (.not. do_cldice) then
-      do k = top_lev, pver
-        do i = 1, ncol
-
+        if (.not. do_cldice) then
           ! Don't want either qi or ni tendencies, but the code above is somewhat convoluted and
           ! is trying to adjust both (small numbers). Just force it to zero here.
           qiten(i, k) = 0._kind_phys
           niten(i, k) = 0._kind_phys
-        end do
-      end do
-    end if
-
-    ! ------------------ !
-    ! Net cloud fraction !
-    ! ------------------ !
-
-    cld(:ncol, top_lev:) = a_st_star(:ncol, top_lev:) + concld(:ncol, top_lev:)
-
-    ! --------------------------------- !
-    ! Updated grid-mean state variables !
-    ! --------------------------------- !
-
-    t_inout(:ncol, top_lev:) = T_star(:ncol, top_lev:)
-    qv_inout(:ncol, top_lev:) = qv_star(:ncol, top_lev:)
-    ql_inout(:ncol, top_lev:) = ql_star(:ncol, top_lev:)
-    qi_inout(:ncol, top_lev:) = qi_star(:ncol, top_lev:)
-    nl_inout(:ncol, top_lev:) = nl_star(:ncol, top_lev:)
-    ni_inout(:ncol, top_lev:) = ni_star(:ncol, top_lev:)
-
-    ! --------------------------------------------------------- !
-    ! Section 3: Update equilibrium state storage and compute   !
-    ! ast from alst and aist                                    !
-    ! --------------------------------------------------------- !
-
-    tcwat(:ncol, top_lev:pver) = T_star(:ncol, top_lev:pver)
-    qcwat(:ncol, top_lev:pver) = qv_star(:ncol, top_lev:pver)
-    lcwat(:ncol, top_lev:pver) = ql_star(:ncol, top_lev:pver) + qi_star(:ncol, top_lev:pver)
-    iccwat(:ncol, top_lev:pver) = qi_star(:ncol, top_lev:pver)
-    nlwat(:ncol, top_lev:pver) = nl_star(:ncol, top_lev:pver)
-    niwat(:ncol, top_lev:pver) = ni_star(:ncol, top_lev:pver)
-
-    ! Compute net stratus fraction using maximum over-lapping assumption
-    ast(:ncol, :top_lev - 1) = 0._kind_phys
-    ast(:ncol, top_lev:pver) = max(alst(:ncol, top_lev:pver), aist(:ncol, top_lev:pver))
-
-    ! Compute default critical RH diagnostics
-    rhmin_liq(:ncol, :) = 0._kind_phys
-    do k = top_lev, pver
-      do i = 1, ncol
-        land = nint(landfrac(i)) == 1
-        if (pmid(i, k) >= premib) then
-          if (land .and. (snowh(i) <= 0.000001_kind_phys)) then
-            rhmin_liq(i, k) = rhminl_const - rhminl_adj_land_const
-          else
-            rhmin_liq(i, k) = rhminl_const
-          end if
-        elseif (pmid(i, k) .lt. premit) then
-          rhmin_liq(i, k) = rhminh_const
-        else
-          tmp = (premib - (max(pmid(i, k), premit)))/(premib - premit)
-          rhmin_liq(i, k) = rhminh_const*tmp + rhminl_const*(1.0_kind_phys - tmp)
         end if
+
+        ! ------------------ !
+        ! Net cloud fraction !
+        ! ------------------ !
+
+        cld(i, k) = a_st_star(i, k) + concld(i, k)
+
+        ! --------------------------------- !
+        ! Updated grid-mean state variables !
+        ! --------------------------------- !
+
+        t_inout(i, k) = T_star(i, k)
+        qv_inout(i, k) = qv_star(i, k)
+        ql_inout(i, k) = ql_star(i, k)
+        qi_inout(i, k) = qi_star(i, k)
+        nl_inout(i, k) = nl_star(i, k)
+        ni_inout(i, k) = ni_star(i, k)
+
+        ! --------------------------------------------------------- !
+        ! Section 3: Update equilibrium state storage and compute   !
+        ! ast from alst and aist                                    !
+        ! --------------------------------------------------------- !
+
+        tcwat(i, k) = T_star(i, k)
+        qcwat(i, k) = qv_star(i, k)
+        lcwat(i, k) = ql_star(i, k) + qi_star(i, k)
+        iccwat(i, k) = qi_star(i, k)
+        nlwat(i, k) = nl_star(i, k)
+        niwat(i, k) = ni_star(i, k)
+
+        ! Compute net stratus fraction using maximum over-lapping assumption
+        ast(i, k) = max(alst(i, k), aist(i, k))
       end do
     end do
 
-    rhmin_ice(:ncol, :) = rhminh_const
+    ! Compute default critical RH diagnostics
+    !$acc parallel loop gang vector collapse(2) default(present) private(land, tmp)
+    do k = 1, pver
+      do i = 1, ncol
+        if (k < top_lev) ast(i, k) = 0._kind_phys
+        rhmin_liq(i, k) = 0._kind_phys
+        if (k >= top_lev) then
+          land = nint(landfrac(i)) == 1
+          if (pmid(i, k) >= premib_c) then
+            if (land .and. (snowh(i) <= 0.000001_kind_phys)) then
+              rhmin_liq(i, k) = rhminl_c - rhminl_adj_land_c
+            else
+              rhmin_liq(i, k) = rhminl_c
+            end if
+          elseif (pmid(i, k) .lt. premit_c) then
+            rhmin_liq(i, k) = rhminh_c
+          else
+            tmp = (premib_c - (max(pmid(i, k), premit_c)))/(premib_c - premit_c)
+            rhmin_liq(i, k) = rhminh_c*tmp + rhminl_c*(1.0_kind_phys - tmp)
+          end if
+        end if
+        rhmin_ice(i, k) = rhminh_c
+      end do
+    end do
+
+    ! Messages and errors found on the device (one transfer)
+    !$acc update self(diag)
+    if (diag(diag_findsp) /= 0) then
+      ! Same report as findsp_vc: the first failing point, levels top to bottom
+      !$acc update self(fstat, qv_05, T_05, qvwb_aw)
+      ie = 0
+      ke = 0
+      find_point: do k = top_lev, pver
+        do i = 1, ncol
+          if (fstat(i, k) == 2 .or. fstat(i, k) == 8) then
+            ie = i
+            ke = k
+            exit find_point
+          end if
+        end do
+      end do find_point
+      perr = 0._kind_phys
+      !$acc serial default(present) copyout(perr)
+      perr = pmid(ie, ke)
+      !$acc end serial
+      errflg = 1
+      if (fstat(ie, ke) == 2) then
+        write(errmsg,*) 'wv_saturation::FINDSP -- not converging at i = ', ie, &
+             '; t, q, p ', T_05(ie, ke), qv_05(ie, ke), perr, '; qsp ', qvwb_aw(ie, ke)
+      else
+        write(errmsg,*) 'wv_saturation::FINDSP -- enthalpy is not conserved at i = ', ie, &
+             '; t, q, p ', T_05(ie, ke), qv_05(ie, ke), perr, '; qsp ', qvwb_aw(ie, ke)
+      end if
+    end if
+
+    !$acc end data
+    !$acc end data
+
+    if (diag(diag_instratus_case1) /= 0) write (iulog, *) 'Impossible case1 in instratus_condensate'
+    if (diag(diag_instratus_case2) /= 0) write (iulog, *) 'Impossible case2 in instratus_condensate'
+    if (diag(diag_gaussj_singular) /= 0) write (iulog, *) 'singular matrix in gaussj'
+    if (diag(diag_positive_moisture) /= 0) write (iulog, *) 'Full positive_moisture is impossible in Park Macro'
 
   end subroutine park_macrophysics_run
 
   ! Diagnostically force in-stratus condensate to be
   ! in the range of 'qlst_min < qc_st < qlst_max'
   ! whenever stratus exists in the equilibrium state
-  subroutine instratus_condensate(ncol, k, &
-                                  p_in, T0_in, qv0_in, ql0_in, qi0_in, &
+  ! One point (column, layer); callable from GPU kernels. ierr: 0, or
+  ! 1 / 2 for the 'impossible' cases (the caller writes the message).
+  subroutine instratus_condensate(p_in, T0_in, qv0_in, ql0_in, qi0_in, &
                                   ni0_in, &
-                                  a_dc_in, ql_dc_in, qi_dc_in, &
-                                  a_sc_in, ql_sc_in, qi_sc_in, &
+                                  a_dc_in, &
                                   landfrac, snowh, &
                                   rhmaxi_in, rhmini_in, rhminl_in, rhminl_adj_land_in, rhminh_in, &
                                   T_out, qv_out, ql_out, qi_out, &
-                                  al_st_out, ai_st_out, ql_st_out, qi_st_out)
+                                  al_st_out, ai_st_out, ql_st_out, qi_st_out, ierr)
+    !$acc routine seq
 
-    integer,         intent(in)  :: ncol
-    integer,         intent(in)  :: k                     ! Layer index
+    real(kind_phys), intent(in)  :: p_in                  ! Pressure [Pa]
+    real(kind_phys), intent(in)  :: T0_in                 ! Temperature [K]
+    real(kind_phys), intent(in)  :: qv0_in                ! Grid-mean water vapor [kg kg-1]
+    real(kind_phys), intent(in)  :: ql0_in                ! Grid-mean LWC [kg kg-1]
+    real(kind_phys), intent(in)  :: qi0_in                ! Grid-mean IWC [kg kg-1]
+    real(kind_phys), intent(in)  :: ni0_in
 
-    real(kind_phys), intent(in)  :: p_in(:)               ! Pressure [Pa]
-    real(kind_phys), intent(in)  :: T0_in(:)              ! Temperature [K]
-    real(kind_phys), intent(in)  :: qv0_in(:)             ! Grid-mean water vapor [kg kg-1]
-    real(kind_phys), intent(in)  :: ql0_in(:)             ! Grid-mean LWC [kg kg-1]
-    real(kind_phys), intent(in)  :: qi0_in(:)             ! Grid-mean IWC [kg kg-1]
-    real(kind_phys), intent(in)  :: ni0_in(:)
+    real(kind_phys), intent(in)  :: a_dc_in               ! Deep cumulus cloud fraction
+                                                          ! (shallow cumulus fraction and in-cumulus
+                                                          ! condensate are zero here, as in the callers)
 
-    real(kind_phys), intent(in)  :: a_dc_in(:)            ! Deep cumulus cloud fraction
-    real(kind_phys), intent(in)  :: ql_dc_in(:)           ! In-deep cumulus LWC [kg kg-1]
-    real(kind_phys), intent(in)  :: qi_dc_in(:)           ! In-deep cumulus IWC [kg kg-1]
-    real(kind_phys), intent(in)  :: a_sc_in(:)            ! Shallow cumulus cloud fraction
-    real(kind_phys), intent(in)  :: ql_sc_in(:)           ! In-shallow cumulus LWC [kg kg-1]
-    real(kind_phys), intent(in)  :: qi_sc_in(:)           ! In-shallow cumulus IWC [kg kg-1]
+    real(kind_phys), intent(in)  :: landfrac              ! Land fraction
+    real(kind_phys), intent(in)  :: snowh                 ! Snow depth (liquid water equivalent)
 
-    real(kind_phys), intent(in)  :: landfrac(:)           ! Land fraction
-    real(kind_phys), intent(in)  :: snowh(:)              ! Snow depth (liquid water equivalent)
+    real(kind_phys), intent(in)  :: rhmaxi_in
+    real(kind_phys), intent(in)  :: rhmini_in
+    real(kind_phys), intent(in)  :: rhminl_in
+    real(kind_phys), intent(in)  :: rhminl_adj_land_in
+    real(kind_phys), intent(in)  :: rhminh_in
 
-    real(kind_phys), intent(in)  :: rhmaxi_in(:)
-    real(kind_phys), intent(in)  :: rhmini_in(:)
-    real(kind_phys), intent(in)  :: rhminl_in(:)
-    real(kind_phys), intent(in)  :: rhminl_adj_land_in(:)
-    real(kind_phys), intent(in)  :: rhminh_in(:)
+    real(kind_phys), intent(out) :: T_out                 ! Temperature [K]
+    real(kind_phys), intent(out) :: qv_out                ! Grid-mean water vapor [kg kg-1]
+    real(kind_phys), intent(out) :: ql_out                ! Grid-mean LWC [kg kg-1]
+    real(kind_phys), intent(out) :: qi_out                ! Grid-mean IWC [kg kg-1]
 
-    real(kind_phys), intent(out) :: T_out(:)              ! Temperature [K]
-    real(kind_phys), intent(out) :: qv_out(:)             ! Grid-mean water vapor [kg kg-1]
-    real(kind_phys), intent(out) :: ql_out(:)             ! Grid-mean LWC [kg kg-1]
-    real(kind_phys), intent(out) :: qi_out(:)             ! Grid-mean IWC [kg kg-1]
-
-    real(kind_phys), intent(out) :: al_st_out(:)          ! Liquid stratus fraction
-    real(kind_phys), intent(out) :: ai_st_out(:)          ! Ice stratus fraction
-    real(kind_phys), intent(out) :: ql_st_out(:)          ! In-stratus LWC [kg kg-1]
-    real(kind_phys), intent(out) :: qi_st_out(:)          ! In-stratus IWC [kg kg-1]
+    real(kind_phys), intent(out) :: al_st_out             ! Liquid stratus fraction
+    real(kind_phys), intent(out) :: ai_st_out             ! Ice stratus fraction
+    real(kind_phys), intent(out) :: ql_st_out             ! In-stratus LWC [kg kg-1]
+    real(kind_phys), intent(out) :: qi_st_out             ! In-stratus IWC [kg kg-1]
+    integer,         intent(out) :: ierr
 
     ! Local variables
-
-    integer :: i                                     ! Column    index
 
     real(kind_phys) :: p
     real(kind_phys) :: T0
@@ -1465,12 +1537,12 @@ contains
     real(kind_phys) :: qi_st
     real(kind_phys) :: es
     real(kind_phys) :: qs
-    real(kind_phys) :: esat_in(ncol)
-    real(kind_phys) :: qsat_in(ncol)
-    real(kind_phys) :: U0_in(ncol)
-    real(kind_phys) :: al0_st_nc_in(ncol)
-    real(kind_phys) :: ai0_st_nc_in(ncol)
-    real(kind_phys) :: G0_nc_in(ncol)
+    real(kind_phys) :: esat_in
+    real(kind_phys) :: qsat_in
+    real(kind_phys) :: U0_in
+    real(kind_phys) :: al0_st_nc_in
+    real(kind_phys) :: ai0_st_nc_in
+    real(kind_phys) :: G0_nc_in
     integer :: idxmod
     real(kind_phys) :: U
     real(kind_phys) :: U_nc
@@ -1495,314 +1567,303 @@ contains
     ! Main Computation !
     ! ---------------- !
 
-    call qsat_water(T0_in(1:ncol), p_in(1:ncol), esat_in(1:ncol), qsat_in(1:ncol), ncol)
-    U0_in(:ncol) = qv0_in(:ncol)/qsat_in(:ncol)
-    al0_st_nc_in(:) = 0._kind_phys
-    G0_nc_in(:) = 0._kind_phys
+    ierr = 0
+
+    call qsat_water(T0_in, p_in, esat_in, qsat_in)
+    U0_in = qv0_in/qsat_in
+    al0_st_nc_in = 0._kind_phys
+    G0_nc_in = 0._kind_phys
     if (CAMstfrac) then
-      call astG_RHU(U0_in(:ncol), p_in(:ncol), qv0_in(:ncol), landfrac(:ncol), snowh(:ncol), &
-                    al0_st_nc_in(:ncol), G0_nc_in(:ncol), ncol, &
-                    rhminl_in=rhminl_in(:ncol), rhminl_adj_land_in=rhminl_adj_land_in(:ncol), &
-                    rhminh_in=rhminh_in(:ncol))
+      call astG_RHU_single(U0_in, p_in, qv0_in, landfrac, snowh, &
+                           al0_st_nc_in, G0_nc_in, &
+                           rhminl=rhminl_in, rhminl_adj_land=rhminl_adj_land_in, &
+                           rhminh=rhminh_in)
     else
-      call astG_PDF(U0_in(:ncol), p_in(:ncol), qv0_in(:ncol), landfrac(:ncol), snowh(:ncol), &
-                    al0_st_nc_in(:ncol), G0_nc_in(:ncol), ncol, &
-                    rhminl_in=rhminl_in(:ncol), rhminl_adj_land_in=rhminl_adj_land_in(:ncol), &
-                    rhminh_in=rhminh_in(:ncol))
+      call astG_PDF_single(U0_in, p_in, qv0_in, landfrac, snowh, &
+                           al0_st_nc_in, G0_nc_in, &
+                           rhminl=rhminl_in, rhminl_adj_land=rhminl_adj_land_in, &
+                           rhminh=rhminh_in)
     end if
-    ai0_st_nc_in(:) = 0._kind_phys
-    call aist_vector(qv0_in(:ncol), T0_in(:ncol), p_in(:ncol), qi0_in(:ncol), ni0_in(:ncol), &
-                     landfrac(:ncol), snowh(:ncol), ai0_st_nc_in(:ncol), ncol, &
-                     rhmaxi_in=rhmaxi_in(:ncol), rhmini_in=rhmini_in(:ncol), &
-                     rhminl_in=rhminl_in(:ncol), rhminl_adj_land_in=rhminl_adj_land_in(:ncol), &
-                     rhminh_in=rhminh_in(:ncol))
+    ai0_st_nc_in = 0._kind_phys
+    call aist_point(qv0_in, T0_in, p_in, qi0_in, ni0_in, &
+                    landfrac, snowh, ai0_st_nc_in, &
+                    rhmaxi_in, rhmini_in, rhminl_in, rhminl_adj_land_in, rhminh_in)
 
-    do i = 1, ncol
+    ! ---------------------- !
+    ! Define local variables !
+    ! ---------------------- !
 
-      ! ---------------------- !
-      ! Define local variables !
-      ! ---------------------- !
+    p = p_in
 
-      p = p_in(i)
+    T0 = T0_in
+    qv0 = qv0_in
+    ql0 = ql0_in
+    qi0 = qi0_in
 
-      T0 = T0_in(i)
-      qv0 = qv0_in(i)
-      ql0 = ql0_in(i)
-      qi0 = qi0_in(i)
+    a_dc = a_dc_in
 
-      a_dc = a_dc_in(i)
-      ql_dc = ql_dc_in(i)
-      qi_dc = qi_dc_in(i)
+    a_sc = 0._kind_phys
 
-      a_sc = a_sc_in(i)
-      ql_sc = ql_sc_in(i)
-      qi_sc = qi_sc_in(i)
+    ql_dc = 0._kind_phys
+    qi_dc = 0._kind_phys
+    ql_sc = 0._kind_phys
+    qi_sc = 0._kind_phys
 
-      ql_dc = 0._kind_phys
-      qi_dc = 0._kind_phys
-      ql_sc = 0._kind_phys
-      qi_sc = 0._kind_phys
+    es = esat_in
+    qs = qsat_in
 
-      es = esat_in(i)
-      qs = qsat_in(i)
+    rhmaxi = rhmaxi_in
+    rhmini = rhmini_in
+    rhminl = rhminl_in
+    rhminl_adj_land = rhminl_adj_land_in
+    rhminh = rhminh_in
 
-      rhmaxi = rhmaxi_in(i)
-      rhmini = rhmini_in(i)
-      rhminl = rhminl_in(i)
-      rhminl_adj_land = rhminl_adj_land_in(i)
-      rhminh = rhminh_in(i)
+    idxmod = 0
+    caseid = -1
 
-      idxmod = 0
-      caseid = -1
+    ! ------------------------------------------------------------ !
+    ! Force the grid-mean RH to be smaller than 1 if oversaturated !
+    ! In order to be compatible with reduced 3x3 QQ, condensation  !
+    ! should occur only into the liquid in gridmean_RH.            !
+    ! ------------------------------------------------------------ !
 
-      ! ------------------------------------------------------------ !
-      ! Force the grid-mean RH to be smaller than 1 if oversaturated !
-      ! In order to be compatible with reduced 3x3 QQ, condensation  !
-      ! should occur only into the liquid in gridmean_RH.            !
-      ! ------------------------------------------------------------ !
-
-      if (qv0 .gt. qs) then
-        call gridmean_RH(i, k, p, T0, qv0, ql0, qi0, &
-                         a_dc, ql_dc, qi_dc, a_sc, ql_sc, qi_sc, &
-                         landfrac(i), snowh(i))
-        call qsat_water(T0, p, esat0, qsat0)
-        U0 = (qv0/qsat0)
-        U0_nc = U0
-        if (CAMstfrac) then
-          call astG_RHU_single(U0_nc, p, qv0, landfrac(i), snowh(i), al0_st_nc, G0_nc, &
-                               rhminl=rhminl, rhminl_adj_land=rhminl_adj_land, rhminh=rhminh)
-        else
-          call astG_PDF_single(U0_nc, p, qv0, landfrac(i), snowh(i), al0_st_nc, G0_nc, &
-                               rhminl=rhminl, rhminl_adj_land=rhminl_adj_land, rhminh=rhminh)
-        end if
-        call aist_single(qv0, T0, p, qi0, landfrac(i), snowh(i), ai0_st_nc, &
-                         rhmaxi=rhmaxi, rhmini=rhmini, rhminl=rhminl, &
-                         rhminl_adj_land=rhminl_adj_land, rhminh=rhminh)
-        ai0_st = (1._kind_phys - a_dc - a_sc)*ai0_st_nc
-        al0_st = (1._kind_phys - a_dc - a_sc)*al0_st_nc
-        idxmod = 1
+    if (qv0 .gt. qs) then
+      call gridmean_RH(p, T0, qv0, ql0, qi0, &
+                       a_dc, ql_dc, qi_dc, a_sc, ql_sc, qi_sc, &
+                       landfrac, snowh)
+      call qsat_water(T0, p, esat0, qsat0)
+      U0 = (qv0/qsat0)
+      U0_nc = U0
+      if (CAMstfrac) then
+        call astG_RHU_single(U0_nc, p, qv0, landfrac, snowh, al0_st_nc, G0_nc, &
+                             rhminl=rhminl, rhminl_adj_land=rhminl_adj_land, rhminh=rhminh)
       else
-        ai0_st = (1._kind_phys - a_dc - a_sc)*ai0_st_nc_in(i)
-        al0_st = (1._kind_phys - a_dc - a_sc)*al0_st_nc_in(i)
+        call astG_PDF_single(U0_nc, p, qv0, landfrac, snowh, al0_st_nc, G0_nc, &
+                             rhminl=rhminl, rhminl_adj_land=rhminl_adj_land, rhminh=rhminh)
       end if
+      call aist_single(qv0, T0, p, qi0, landfrac, snowh, ai0_st_nc, &
+                       rhmaxi=rhmaxi, rhmini=rhmini, rhminl=rhminl, &
+                       rhminl_adj_land=rhminl_adj_land, rhminh=rhminh)
+      ai0_st = (1._kind_phys - a_dc - a_sc)*ai0_st_nc
+      al0_st = (1._kind_phys - a_dc - a_sc)*al0_st_nc
+      idxmod = 1
+    else
+      ai0_st = (1._kind_phys - a_dc - a_sc)*ai0_st_nc_in
+      al0_st = (1._kind_phys - a_dc - a_sc)*al0_st_nc_in
+    end if
 
-      ! ----------------------- !
-      ! Handling of input state !
-      ! ----------------------- !
+    ! ----------------------- !
+    ! Handling of input state !
+    ! ----------------------- !
 
-      ql0_nc = max(0._kind_phys, ql0 - a_dc*ql_dc - a_sc*ql_sc)
-      qi0_nc = max(0._kind_phys, qi0 - a_dc*qi_dc - a_sc*qi_sc)
+    ql0_nc = max(0._kind_phys, ql0 - a_dc*ql_dc - a_sc*ql_sc)
+    qi0_nc = max(0._kind_phys, qi0 - a_dc*qi_dc - a_sc*qi_sc)
 
-      Tmin0 = T0 - (latvap/cpair)*ql0
-      Tmax0 = T0 + ((latvap + latice)/cpair)*qv0
+    Tmin0 = T0 - (latvap/cpair)*ql0
+    Tmax0 = T0 + ((latvap + latice)/cpair)*qv0
 
-      ! ------------------------------------------------------------- !
-      ! Do nothing and just exit if generalized in-stratus condensate !
-      ! condition is satisfied. This includes the case I.             !
-      ! For 4x4 liquid stratus, a0_st --> al0_st.                     !
-      ! ------------------------------------------------------------- !
-      if ((ql0_nc >= qlst_min*al0_st) .and. (ql0_nc <= qlst_max*al0_st)) then
+    ! ------------------------------------------------------------- !
+    ! Do nothing and just exit if generalized in-stratus condensate !
+    ! condition is satisfied. This includes the case I.             !
+    ! For 4x4 liquid stratus, a0_st --> al0_st.                     !
+    ! ------------------------------------------------------------- !
+    if ((ql0_nc >= qlst_min*al0_st) .and. (ql0_nc <= qlst_max*al0_st)) then
 
-        ! ------------------ !
-        ! This is the case I !
-        ! ------------------ !
-        T = T0
-        qv = qv0
-        ql = ql0
-        qi = qi0
-        caseid = 0
-      else
-        ! ----------------------------- !
-        ! This is case II : Dense Cloud !
-        ! ----------------------------- !
-        if (al0_st == 0._kind_phys .and. ql0_nc .gt. 0._kind_phys) then
-          ! ------------------------------------- !
-          ! Compute hypothetical full evaporation !
-          ! ------------------------------------- !
-          T = Tmin0
-          qv = qv0 + ql0
-          call qsat_water(T, p, es, qs)
-          U = qv/qs
-          U_nc = U
-          if (CAMstfrac) then
-            call astG_RHU_single(U_nc, p, qv, landfrac(i), snowh(i), al_st_nc, G_nc, &
-                                 rhminl=rhminl, rhminl_adj_land=rhminl_adj_land, rhminh=rhminh)
-          else
-            call astG_PDF_single(U_nc, p, qv, landfrac(i), snowh(i), al_st_nc, G_nc, &
-                                 rhminl=rhminl, rhminl_adj_land=rhminl_adj_land, rhminh=rhminh)
-          end if
-          al_st = (1._kind_phys - a_dc - a_sc)*al_st_nc
-          caseid = 0
-
-          if (al_st == 0._kind_phys) then
-            ql = 0._kind_phys
-            qi = qi0
-            idxmod = 1
-            caseid = 1
-          else
-            ! ------------------------------------------- !
-            ! Evaporate until qc_st decreases to qlst_max !
-            ! ------------------------------------------- !
-            Tmin = Tmin0
-            Tmax = T0
-            call instratus_core(i, k, p, &
-                                T0, qv0, ql0, 0._kind_phys, &
-                                a_dc, ql_dc, qi_dc, &
-                                a_sc, ql_sc, qi_sc, ai0_st, &
-                                qlst_max, Tmin, Tmax, landfrac(i), snowh(i), &
-                                rhminl, rhminl_adj_land, rhminh, &
-                                T, qv, ql, qi)
-            idxmod = 1
-            caseid = 2
-          end if
-          ! ------------------------------ !
-          ! This is case III : Empty Cloud !
-          ! ------------------------------ !
-        elseif (al0_st .gt. 0._kind_phys .and. ql0_nc == 0._kind_phys) then
-          ! ------------------------------------------ !
-          ! Condense until qc_st increases to qlst_min !
-          ! ------------------------------------------ !
-          Tmin = Tmin0
-          Tmax = Tmax0
-          call instratus_core(i, k, p, &
-                              T0, qv0, ql0, 0._kind_phys, &
-                              a_dc, ql_dc, qi_dc, &
-                              a_sc, ql_sc, qi_sc, ai0_st, &
-                              qlst_min, Tmin, Tmax, landfrac(i), snowh(i), &
-                              rhminl, rhminl_adj_land, rhminh, &
-                              T, qv, ql, qi)
-          idxmod = 1
-          caseid = 3
-          ! --------------- !
-          ! This is case IV !
-          ! --------------- !
-        elseif (al0_st .gt. 0._kind_phys .and. ql0_nc .gt. 0._kind_phys) then
-
-          if (ql0_nc .gt. qlst_max*al0_st) then
-            ! --------------------------------------- !
-            ! Evaporate until qc_st drops to qlst_max !
-            ! --------------------------------------- !
-            Tmin = Tmin0
-            Tmax = Tmax0
-            call instratus_core(i, k, p, &
-                                T0, qv0, ql0, 0._kind_phys, &
-                                a_dc, ql_dc, qi_dc, &
-                                a_sc, ql_sc, qi_sc, ai0_st, &
-                                qlst_max, Tmin, Tmax, landfrac(i), snowh(i), &
-                                rhminl, rhminl_adj_land, rhminh, &
-                                T, qv, ql, qi)
-            idxmod = 1
-            caseid = 4
-          elseif (ql0_nc .lt. qlst_min*al0_st) then
-            ! -------------------------------------------- !
-            ! Condensate until qc_st increases to qlst_min !
-            ! -------------------------------------------- !
-            Tmin = Tmin0
-            Tmax = Tmax0
-            call instratus_core(i, k, p, &
-                                T0, qv0, ql0, 0._kind_phys, &
-                                a_dc, ql_dc, qi_dc, &
-                                a_sc, ql_sc, qi_sc, ai0_st, &
-                                qlst_min, Tmin, Tmax, landfrac(i), snowh(i), &
-                                rhminl, rhminl_adj_land, rhminh, &
-                                T, qv, ql, qi)
-            idxmod = 1
-            caseid = 5
-          else
-            ! ------------------------------------------------ !
-            ! This case should not happen. Issue error message !
-            ! ------------------------------------------------ !
-            write (iulog, *) 'Impossible case1 in instratus_condensate'
-            return
-          end if
-          ! ------------------------------------------------ !
-          ! This case should not happen. Issue error message !
-          ! ------------------------------------------------ !
-        else
-          write (iulog, *) 'Impossible case2 in instratus_condensate'
-          write (iulog, *) al0_st, a_sc, a_dc
-          write (iulog, *) 1000*ql0_nc, 1000*(ql0 + qi0)
-          return
-        end if
-      end if
-
-      ! -------------------------------------------------- !
-      ! Force final energy-moisture conserving consistency !
-      ! -------------------------------------------------- !
-
+      ! ------------------ !
+      ! This is the case I !
+      ! ------------------ !
+      T = T0
+      qv = qv0
+      ql = ql0
       qi = qi0
-
-      if (idxmod == 1) then
-        call aist_single(qv, T, p, qi, landfrac(i), snowh(i), ai_st_nc, &
-                         rhmaxi=rhmaxi, rhmini=rhmini, rhminl=rhminl, &
-                         rhminl_adj_land=rhminl_adj_land, rhminh=rhminh)
-        ai_st = (1._kind_phys - a_dc - a_sc)*ai_st_nc
+      caseid = 0
+    else
+      ! ----------------------------- !
+      ! This is case II : Dense Cloud !
+      ! ----------------------------- !
+      if (al0_st == 0._kind_phys .and. ql0_nc .gt. 0._kind_phys) then
+        ! ------------------------------------- !
+        ! Compute hypothetical full evaporation !
+        ! ------------------------------------- !
+        T = Tmin0
+        qv = qv0 + ql0
         call qsat_water(T, p, es, qs)
-        U = (qv/qs)
+        U = qv/qs
         U_nc = U
         if (CAMstfrac) then
-          call astG_RHU_single(U_nc, p, qv, landfrac(i), snowh(i), al_st_nc, G_nc, &
+          call astG_RHU_single(U_nc, p, qv, landfrac, snowh, al_st_nc, G_nc, &
                                rhminl=rhminl, rhminl_adj_land=rhminl_adj_land, rhminh=rhminh)
         else
-          call astG_PDF_single(U_nc, p, qv, landfrac(i), snowh(i), al_st_nc, G_nc, &
+          call astG_PDF_single(U_nc, p, qv, landfrac, snowh, al_st_nc, G_nc, &
                                rhminl=rhminl, rhminl_adj_land=rhminl_adj_land, rhminh=rhminh)
         end if
         al_st = (1._kind_phys - a_dc - a_sc)*al_st_nc
+        caseid = 0
+
+        if (al_st == 0._kind_phys) then
+          ql = 0._kind_phys
+          qi = qi0
+          idxmod = 1
+          caseid = 1
+        else
+          ! ------------------------------------------- !
+          ! Evaporate until qc_st decreases to qlst_max !
+          ! ------------------------------------------- !
+          Tmin = Tmin0
+          Tmax = T0
+          call instratus_core(p, &
+                              T0, qv0, ql0, 0._kind_phys, &
+                              a_dc, ql_dc, qi_dc, &
+                              a_sc, ql_sc, qi_sc, ai0_st, &
+                              qlst_max, Tmin, Tmax, landfrac, snowh, &
+                              rhminl, rhminl_adj_land, rhminh, &
+                              T, qv, ql, qi)
+          idxmod = 1
+          caseid = 2
+        end if
+        ! ------------------------------ !
+        ! This is case III : Empty Cloud !
+        ! ------------------------------ !
+      elseif (al0_st .gt. 0._kind_phys .and. ql0_nc == 0._kind_phys) then
+        ! ------------------------------------------ !
+        ! Condense until qc_st increases to qlst_min !
+        ! ------------------------------------------ !
+        Tmin = Tmin0
+        Tmax = Tmax0
+        call instratus_core(p, &
+                            T0, qv0, ql0, 0._kind_phys, &
+                            a_dc, ql_dc, qi_dc, &
+                            a_sc, ql_sc, qi_sc, ai0_st, &
+                            qlst_min, Tmin, Tmax, landfrac, snowh, &
+                            rhminl, rhminl_adj_land, rhminh, &
+                            T, qv, ql, qi)
+        idxmod = 1
+        caseid = 3
+        ! --------------- !
+        ! This is case IV !
+        ! --------------- !
+      elseif (al0_st .gt. 0._kind_phys .and. ql0_nc .gt. 0._kind_phys) then
+
+        if (ql0_nc .gt. qlst_max*al0_st) then
+          ! --------------------------------------- !
+          ! Evaporate until qc_st drops to qlst_max !
+          ! --------------------------------------- !
+          Tmin = Tmin0
+          Tmax = Tmax0
+          call instratus_core(p, &
+                              T0, qv0, ql0, 0._kind_phys, &
+                              a_dc, ql_dc, qi_dc, &
+                              a_sc, ql_sc, qi_sc, ai0_st, &
+                              qlst_max, Tmin, Tmax, landfrac, snowh, &
+                              rhminl, rhminl_adj_land, rhminh, &
+                              T, qv, ql, qi)
+          idxmod = 1
+          caseid = 4
+        elseif (ql0_nc .lt. qlst_min*al0_st) then
+          ! -------------------------------------------- !
+          ! Condensate until qc_st increases to qlst_min !
+          ! -------------------------------------------- !
+          Tmin = Tmin0
+          Tmax = Tmax0
+          call instratus_core(p, &
+                              T0, qv0, ql0, 0._kind_phys, &
+                              a_dc, ql_dc, qi_dc, &
+                              a_sc, ql_sc, qi_sc, ai0_st, &
+                              qlst_min, Tmin, Tmax, landfrac, snowh, &
+                              rhminl, rhminl_adj_land, rhminh, &
+                              T, qv, ql, qi)
+          idxmod = 1
+          caseid = 5
+        else
+          ! ------------------------------------------------ !
+          ! This case should not happen. Issue error message !
+          ! ------------------------------------------------ !
+          ierr = 1
+          return
+        end if
+        ! ------------------------------------------------ !
+        ! This case should not happen. Issue error message !
+        ! ------------------------------------------------ !
       else
-        ai_st = (1._kind_phys - a_dc - a_sc)*ai0_st_nc_in(i)
-        al_st = (1._kind_phys - a_dc - a_sc)*al0_st_nc_in(i)
+        ierr = 2
+        return
       end if
+    end if
 
-      if (al_st == 0._kind_phys) then
-        ql_st = 0._kind_phys
+    ! -------------------------------------------------- !
+    ! Force final energy-moisture conserving consistency !
+    ! -------------------------------------------------- !
+
+    qi = qi0
+
+    if (idxmod == 1) then
+      call aist_single(qv, T, p, qi, landfrac, snowh, ai_st_nc, &
+                       rhmaxi=rhmaxi, rhmini=rhmini, rhminl=rhminl, &
+                       rhminl_adj_land=rhminl_adj_land, rhminh=rhminh)
+      ai_st = (1._kind_phys - a_dc - a_sc)*ai_st_nc
+      call qsat_water(T, p, es, qs)
+      U = (qv/qs)
+      U_nc = U
+      if (CAMstfrac) then
+        call astG_RHU_single(U_nc, p, qv, landfrac, snowh, al_st_nc, G_nc, &
+                             rhminl=rhminl, rhminl_adj_land=rhminl_adj_land, rhminh=rhminh)
       else
-        ql_st = ql/al_st
-        ql_st = min(qlst_max, max(qlst_min, ql_st)) ! PJR
+        call astG_PDF_single(U_nc, p, qv, landfrac, snowh, al_st_nc, G_nc, &
+                             rhminl=rhminl, rhminl_adj_land=rhminl_adj_land, rhminh=rhminh)
       end if
-      if (ai_st == 0._kind_phys) then
-        qi_st = 0._kind_phys
-      else
-        qi_st = qi/ai_st
-      end if
+      al_st = (1._kind_phys - a_dc - a_sc)*al_st_nc
+    else
+      ai_st = (1._kind_phys - a_dc - a_sc)*ai0_st_nc_in
+      al_st = (1._kind_phys - a_dc - a_sc)*al0_st_nc_in
+    end if
 
-      qi = ai_st*qi_st
-      ql = al_st*ql_st
+    if (al_st == 0._kind_phys) then
+      ql_st = 0._kind_phys
+    else
+      ql_st = ql/al_st
+      ql_st = min(qlst_max, max(qlst_min, ql_st)) ! PJR
+    end if
+    if (ai_st == 0._kind_phys) then
+      qi_st = 0._kind_phys
+    else
+      qi_st = qi/ai_st
+    end if
 
-      T = T0 - (latvap/cpair)*(ql0 - ql) - ((latvap + latice)/cpair)*(qi0 - qi)
-      qv = qv0 + ql0 - ql + qi0 - qi
+    qi = ai_st*qi_st
+    ql = al_st*ql_st
 
-      ! -------------- !
-      ! Send to output !
-      ! -------------- !
+    T = T0 - (latvap/cpair)*(ql0 - ql) - ((latvap + latice)/cpair)*(qi0 - qi)
+    qv = qv0 + ql0 - ql + qi0 - qi
 
-      T_out(i) = T
-      qv_out(i) = qv
-      ql_out(i) = ql
-      qi_out(i) = qi
-      al_st_out(i) = al_st
-      ai_st_out(i) = ai_st
-      ql_st_out(i) = ql_st
-      qi_st_out(i) = qi_st
+    ! -------------- !
+    ! Send to output !
+    ! -------------- !
 
-    end do
+    T_out = T
+    qv_out = qv
+    ql_out = ql
+    qi_out = qi
+    al_st_out = al_st
+    ai_st_out = ai_st
+    ql_st_out = ql_st
+    qi_st_out = qi_st
+
   end subroutine instratus_condensate
 
-  subroutine instratus_core(icol, k, p, &
+  subroutine instratus_core(p, &
                             T0, qv0, ql0, qi0, &
                             a_dc, ql_dc, qi_dc, &
                             a_sc, ql_sc, qi_sc, ai_st, &
                             qcst_crit, Tmin, Tmax, landfrac, snowh, &
                             rhminl, rhminl_adj_land, rhminh, &
                             T, qv, ql, qi)
+    !$acc routine seq
 
     ! ------------------------------------------------------ !
     ! Subroutine to find saturation equilibrium state using  !
     ! a Newton iteration method, so that 'qc_st = qcst_crit' !
     ! is satisfied.                                          !
     ! ------------------------------------------------------ !
-
-    integer,         intent(in)  :: icol                   ! Number of atmospheric columns
-    integer,         intent(in)  :: k                      ! Layer index
 
     real(kind_phys), intent(in)  :: p                      ! Pressure [Pa]
     real(kind_phys), intent(in)  :: T0                     ! Temperature [K]
@@ -1967,12 +2028,12 @@ contains
   end subroutine instratus_core
 
 
-  ! Subroutine to find function value and gradient at T
   subroutine funcd_instratus(T, p, T0, qv0, ql0, qi0, fice0, muQ0, qc_nc0, &
                              a_dc, ql_dc, qi_dc, a_sc, ql_sc, qi_sc, ai_st, &
                              qcst_crit, landfrac, snowh, &
                              rhminl, rhminl_adj_land, rhminh, &
                              f, fg, qc_nc, fice, al_st)
+    !$acc routine seq
 
     real(kind_phys), intent(in)  :: T               ! Iteration temperature [K]
 
@@ -2059,12 +2120,10 @@ contains
   ! This is condensation process similar to instratus_condensate.
   ! During condensation, we assume 'fice' is maintained in this
   ! verison for MG not for RK.
-  subroutine gridmean_RH(icol, k, p, T, qv, ql, qi, &
+  subroutine gridmean_RH(p, T, qv, ql, qi, &
                          a_dc, ql_dc, qi_dc, a_sc, ql_sc, qi_sc, &
                          landfrac, snowh)
-
-    integer,         intent(in)    :: icol
-    integer,         intent(in)    :: k                      ! Layer index
+    !$acc routine seq
 
     real(kind_phys), intent(in)    :: p                      ! Pressure [Pa]
     real(kind_phys), intent(inout) :: T                      ! Temperature [K]
@@ -2135,99 +2194,116 @@ contains
   ! Note that (qv,ql,qi,t,s) are final state variables after applying corresponding
   ! input tendencies.
   ! Be careful the order of k : '1': top layer, 'pver' : near-surface layer
-  subroutine positive_moisture(ncol, dt, qvmin, qlmin, qimin, dp, &
+  ! One GPU thread per column, levels in order. The minimum values are the
+  ! same for every point (qmin of each constituent). The arrays are on the
+  ! device (the caller's data region).
+  subroutine positive_moisture(ncol, pver, top_lev, dt, qvmin, qlmin, qimin, dp, &
                                qv, ql, qi, t, qvten, &
-                               qlten, qiten, tten, do_cldice)
+                               qlten, qiten, tten, do_cldice, diag)
     integer,         intent(in)    :: ncol
+    integer,         intent(in)    :: pver
+    integer,         intent(in)    :: top_lev
     real(kind_phys), intent(in)    :: dt
-    real(kind_phys), intent(in)    :: dp(:, :), qvmin(:, :), qlmin(:, :), qimin(:, :)
+    real(kind_phys), intent(in)    :: qvmin, qlmin, qimin
+    real(kind_phys), intent(in)    :: dp(:, :)
     real(kind_phys), intent(inout) :: qv(:, :), ql(:, :), qi(:, :), t(:, :)
     real(kind_phys), intent(out)   :: qvten(:, :), qlten(:, :), qiten(:, :), tten(:, :)
     logical,         intent(in)    :: do_cldice
+    integer,         intent(inout) :: diag(:)
     integer :: i, k
-    real(kind_phys) :: dql, dqi, dqv, sum, aa, dum
-    integer :: pver_loc
+    real(kind_phys) :: dql, dqi, dqv, psum, aa, dum
     logical :: needs_fix
 
-    pver_loc = size(dp, 2)
-
-    tten(:ncol, :pver_loc) = 0._kind_phys
-    qvten(:ncol, :pver_loc) = 0._kind_phys
-    qlten(:ncol, :pver_loc) = 0._kind_phys
-    qiten(:ncol, :pver_loc) = 0._kind_phys
-
+    !$acc parallel loop gang vector default(present) &
+    !$acc   private(dql, dqi, dqv, psum, aa, dum, needs_fix)
     column_loop: do i = 1, ncol
+      !$acc loop seq
+      do k = 1, pver
+        tten(i, k) = 0._kind_phys
+        qvten(i, k) = 0._kind_phys
+        qlten(i, k) = 0._kind_phys
+        qiten(i, k) = 0._kind_phys
+      end do
+
       needs_fix = .false.
-      scan_loop: do k = top_lev_mod, pver_loc
-        if (qv(i, k) .lt. qvmin(i, k) .or. ql(i, k) .lt. qlmin(i, k) .or. qi(i, k) .lt. qimin(i, k)) then
+      !$acc loop seq
+      scan_loop: do k = top_lev, pver
+        if (qv(i, k) .lt. qvmin .or. ql(i, k) .lt. qlmin .or. qi(i, k) .lt. qimin) then
           needs_fix = .true.
           exit scan_loop
         end if
       end do scan_loop
-      if (.not. needs_fix) cycle column_loop
-      do k = top_lev_mod, pver_loc    ! From the top to the 1st (lowest) layer from the surface
-        dql = max(0._kind_phys, 1._kind_phys*qlmin(i, k) - ql(i, k))
+      if (needs_fix) then
+        !$acc loop seq
+        do k = top_lev, pver    ! From the top to the 1st (lowest) layer from the surface
+          dql = max(0._kind_phys, 1._kind_phys*qlmin - ql(i, k))
 
-        if (do_cldice) then
-          dqi = max(0._kind_phys, 1._kind_phys*qimin(i, k) - qi(i, k))
-        else
-          dqi = 0._kind_phys
-        end if
+          if (do_cldice) then
+            dqi = max(0._kind_phys, 1._kind_phys*qimin - qi(i, k))
+          else
+            dqi = 0._kind_phys
+          end if
 
-        qlten(i, k) = qlten(i, k) + dql/dt
-        qiten(i, k) = qiten(i, k) + dqi/dt
-        qvten(i, k) = qvten(i, k) - (dql + dqi)/dt
-        tten(i, k) = tten(i, k) + (latvap/cpair)*(dql/dt) + ((latvap + latice)/cpair)*(dqi/dt)
-        ql(i, k) = ql(i, k) + dql
-        qi(i, k) = qi(i, k) + dqi
-        qv(i, k) = qv(i, k) - dql - dqi
-        t(i, k) = t(i, k) + (latvap*dql + (latvap + latice)*dqi)/cpair
-        dqv = max(0._kind_phys, 1._kind_phys*qvmin(i, k) - qv(i, k))
-        qvten(i, k) = qvten(i, k) + dqv/dt
-        qv(i, k) = qv(i, k) + dqv
-        if (k .ne. pver_loc) then
-          qv(i, k + 1) = qv(i, k + 1) - dqv*dp(i, k)/dp(i, k + 1)
-          qvten(i, k + 1) = qvten(i, k + 1) - dqv*dp(i, k)/dp(i, k + 1)/dt
-        end if
-        qv(i, k) = max(qv(i, k), qvmin(i, k))
-        ql(i, k) = max(ql(i, k), qlmin(i, k))
-        qi(i, k) = max(qi(i, k), qimin(i, k))
-      end do
-      ! Extra moisture used to satisfy 'qv(i,pver_loc)=qvmin' is proportionally
-      ! extracted from all the layers that has 'qv > 2*qvmin'. This fully
-      ! preserves column moisture.
-      if (dqv .gt. 1.e-20_kind_phys) then
-        sum = 0._kind_phys
-        do k = top_lev_mod, pver_loc
-          if (qv(i, k) .gt. 2._kind_phys*qvmin(i, k)) sum = sum + qv(i, k)*dp(i, k)
+          qlten(i, k) = qlten(i, k) + dql/dt
+          qiten(i, k) = qiten(i, k) + dqi/dt
+          qvten(i, k) = qvten(i, k) - (dql + dqi)/dt
+          tten(i, k) = tten(i, k) + (latvap/cpair)*(dql/dt) + ((latvap + latice)/cpair)*(dqi/dt)
+          ql(i, k) = ql(i, k) + dql
+          qi(i, k) = qi(i, k) + dqi
+          qv(i, k) = qv(i, k) - dql - dqi
+          t(i, k) = t(i, k) + (latvap*dql + (latvap + latice)*dqi)/cpair
+          dqv = max(0._kind_phys, 1._kind_phys*qvmin - qv(i, k))
+          qvten(i, k) = qvten(i, k) + dqv/dt
+          qv(i, k) = qv(i, k) + dqv
+          if (k .ne. pver) then
+            qv(i, k + 1) = qv(i, k + 1) - dqv*dp(i, k)/dp(i, k + 1)
+            qvten(i, k + 1) = qvten(i, k + 1) - dqv*dp(i, k)/dp(i, k + 1)/dt
+          end if
+          qv(i, k) = max(qv(i, k), qvmin)
+          ql(i, k) = max(ql(i, k), qlmin)
+          qi(i, k) = max(qi(i, k), qimin)
         end do
-        aa = dqv*dp(i, pver_loc)/max(1.e-20_kind_phys, sum)
-        if (aa .lt. 0.5_kind_phys) then
-          do k = top_lev_mod, pver_loc
-            if (qv(i, k) .gt. 2._kind_phys*qvmin(i, k)) then
-              dum = aa*qv(i, k)
-              qv(i, k) = qv(i, k) - dum
-              qvten(i, k) = qvten(i, k) - dum/dt
-            end if
+        ! Extra moisture used to satisfy 'qv(i,pver)=qvmin' is proportionally
+        ! extracted from all the layers that has 'qv > 2*qvmin'. This fully
+        ! preserves column moisture.
+        if (dqv .gt. 1.e-20_kind_phys) then
+          psum = 0._kind_phys
+          !$acc loop seq
+          do k = top_lev, pver
+            if (qv(i, k) .gt. 2._kind_phys*qvmin) psum = psum + qv(i, k)*dp(i, k)
           end do
-        else
-          write (iulog, *) 'Full positive_moisture is impossible in Park Macro'
+          aa = dqv*dp(i, pver)/max(1.e-20_kind_phys, psum)
+          if (aa .lt. 0.5_kind_phys) then
+            !$acc loop seq
+            do k = top_lev, pver
+              if (qv(i, k) .gt. 2._kind_phys*qvmin) then
+                dum = aa*qv(i, k)
+                qv(i, k) = qv(i, k) - dum
+                qvten(i, k) = qvten(i, k) - dum/dt
+              end if
+            end do
+          else
+            ! 'Full positive_moisture is impossible in Park Macro' (written by the caller)
+            diag(diag_positive_moisture) = 1
+          end if
         end if
       end if
     end do column_loop
 
   end subroutine positive_moisture
 
-  subroutine gaussj(a, n, np, b, m, mp)
+  ! Gauss-Jordan elimination for the small systems of park_macrophysics_run.
+  ! singular: .true. if the matrix is singular (the caller writes the message).
+  subroutine gaussj(a, n, np, b, m, mp, singular)
+    !$acc routine seq
     INTEGER :: m, mp, n, np, NMAX
     real(kind_phys) :: a(np, np), b(np, mp)
-    real(kind_phys) :: aa(np, np), bb(np, mp)
+    logical, intent(out) :: singular
     PARAMETER(NMAX=50)
-    INTEGER :: i, icol, irow, j, k, l, ll, ii, jj, indxc(NMAX), indxr(NMAX), ipiv(NMAX)
+    INTEGER :: i, icol, irow, j, k, l, ll, indxc(NMAX), indxr(NMAX), ipiv(NMAX)
     real(kind_phys) :: big, dum, pivinv
 
-    aa(:, :) = a(:, :)
-    bb(:, :) = b(:, :)
+    singular = .false.
 
     do j = 1, n
       ipiv(j) = 0
@@ -2244,12 +2320,7 @@ contains
                 icol = k
               end if
             else if (ipiv(k) .gt. 1) then
-              write (iulog, *) 'singular matrix in gaussj 1'
-              do ii = 1, np
-                do jj = 1, np
-                  write (iulog, *) ii, jj, aa(ii, jj), bb(ii, 1)
-                end do
-              end do
+              singular = .true.
               return
             end if
           end do
@@ -2271,12 +2342,7 @@ contains
       indxr(i) = irow
       indxc(i) = icol
       if (a(icol, icol) == 0._kind_phys) then
-        write (iulog, *) 'singular matrix in gaussj 2'
-        do ii = 1, np
-          do jj = 1, np
-            write (iulog, *) ii, jj, aa(ii, jj), bb(ii, 1)
-          end do
-        end do
+        singular = .true.
         return
       end if
       pivinv = 1._kind_phys/a(icol, icol)
