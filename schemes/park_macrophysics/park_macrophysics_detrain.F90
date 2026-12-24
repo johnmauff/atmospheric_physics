@@ -79,80 +79,16 @@ contains
     errflg = 0
     scheme_name = 'park_macrophysics_detrain'
 
+    ! present-or-copy clauses: no transfer when the cap keeps the arrays on the device
+    !$acc data copyin(t, pdel, dlf, dlf2) &
+    !$acc   copyout(tend_cldliq, tend_cldice, tend_numliq, tend_numice, tend_s, &
+    !$acc           det_s, det_ice, dpdlfliq, dpdlfice, shdlfliq, shdlfice, dpdlft, shdlft, &
+    !$acc           dlf_T, dlf_qv, dlf_ql, dlf_qi, dlf_nl, dlf_ni)
+
     ! Initialize all outputs to zero
-    tend_cldliq(:, :) = 0._kind_phys
-    tend_cldice(:, :) = 0._kind_phys
-    tend_numliq(:, :) = 0._kind_phys
-    tend_numice(:, :) = 0._kind_phys
-    tend_s(:, :) = 0._kind_phys
-
-    det_s(:) = 0._kind_phys
-    det_ice(:) = 0._kind_phys
-
-    dpdlfliq = 0._kind_phys
-    dpdlfice = 0._kind_phys
-    shdlfliq = 0._kind_phys
-    shdlfice = 0._kind_phys
-    dpdlft = 0._kind_phys
-    shdlft = 0._kind_phys
-
-    dlf_T(:, :) = 0._kind_phys
-    dlf_qv(:, :) = 0._kind_phys
-    dlf_ql(:, :) = 0._kind_phys
-    dlf_qi(:, :) = 0._kind_phys
-    dlf_nl(:, :) = 0._kind_phys
-    dlf_ni(:, :) = 0._kind_phys
-
-    do k = top_lev, pver
-    do i = 1, ncol
-      if (t(i, k) > 268.15_kind_phys) then
-        dum1 = 0.0_kind_phys
-      elseif (t(i, k) < 238.15_kind_phys) then
-        dum1 = 1.0_kind_phys
-      else
-        dum1 = (268.15_kind_phys - t(i, k))/30._kind_phys
-      end if
-
-      ! If detrainment was done elsewhere, still update the variables used for output
-      ! assuming that the temperature split between liquid and ice is the same as assumed
-      ! here.
-      if (do_detrain) then
-        tend_cldliq(i, k) = dlf(i, k)*(1._kind_phys - dum1)
-        tend_cldice(i, k) = dlf(i, k)*dum1
-        ! dum2              = dlf(i,k) * ( 1._kind_phys - dum1 )
-        tend_numliq(i, k) = 3._kind_phys*(max(0._kind_phys, (dlf(i, k) - dlf2(i, k)))*(1._kind_phys - dum1))/ &
-                            (4._kind_phys*3.14_kind_phys*8.e-6_kind_phys**3*997._kind_phys) + & ! Deep    Convection
-                            3._kind_phys*(dlf2(i, k)*(1._kind_phys - dum1))/ &
-                            (4._kind_phys*3.14_kind_phys*10.e-6_kind_phys**3*997._kind_phys)     ! Shallow Convection
-        ! dum2              = dlf(i,k) * dum1
-        tend_numice(i, k) = 3._kind_phys*(max(0._kind_phys, (dlf(i, k) - dlf2(i, k)))*dum1)/ &
-                            (4._kind_phys*3.14_kind_phys*25.e-6_kind_phys**3*500._kind_phys) + & ! Deep    Convection
-                            3._kind_phys*(dlf2(i, k)*dum1)/ &
-                            (4._kind_phys*3.14_kind_phys*50.e-6_kind_phys**3*500._kind_phys)     ! Shallow Convection
-        tend_s(i, k) = dlf(i, k)*dum1*latice
-      else
-        tend_cldliq(i, k) = 0._kind_phys
-        tend_cldice(i, k) = 0._kind_phys
-        tend_numliq(i, k) = 0._kind_phys
-        tend_numice(i, k) = 0._kind_phys
-        tend_s(i, k) = 0._kind_phys
-      end if
-
-      ! Only rliq is saved from deep convection, which is the reserved liquid.  We need to keep
-      !   track of the integrals of ice and static energy that is effected from conversion to ice
-      !   so that the energy checker doesn't complain.
-      det_s(i) = det_s(i) + tend_s(i, k)*pdel(i, k)/gravit
-      det_ice(i) = det_ice(i) - tend_cldice(i, k)*pdel(i, k)/gravit
-
-      ! Targetted detrainment of convective liquid water either directly into the
-      ! existing liquid stratus or into the environment.
-      if (cu_det_st) then
-        dlf_T(i, k) = tend_s(i, k)/cpair
-        dlf_qv(i, k) = 0._kind_phys
-        dlf_ql(i, k) = tend_cldliq(i, k)
-        dlf_qi(i, k) = tend_cldice(i, k)
-        dlf_nl(i, k) = tend_numliq(i, k)
-        dlf_ni(i, k) = tend_numice(i, k)
+    !$acc parallel loop gang vector collapse(2)
+    do k = 1, size(tend_cldliq, 2)
+      do i = 1, size(tend_cldliq, 1)
         tend_cldliq(i, k) = 0._kind_phys
         tend_cldice(i, k) = 0._kind_phys
         tend_numliq(i, k) = 0._kind_phys
@@ -164,19 +100,96 @@ contains
         shdlfice(i, k) = 0._kind_phys
         dpdlft(i, k) = 0._kind_phys
         shdlft(i, k) = 0._kind_phys
-      else
-        dpdlfliq(i, k) = (dlf(i, k) - dlf2(i, k))*(1._kind_phys - dum1)
-        dpdlfice(i, k) = (dlf(i, k) - dlf2(i, k))*(dum1)
-        dpdlft(i, k) = (dlf(i, k) - dlf2(i, k))*dum1*latice/cpair
-
-        shdlfliq(i, k) = dlf2(i, k)*(1._kind_phys - dum1)
-        shdlfice(i, k) = dlf2(i, k)*(dum1)
-        shdlft(i, k) = dlf2(i, k)*dum1*latice/cpair
-      end if
-    end do
+        dlf_T(i, k) = 0._kind_phys
+        dlf_qv(i, k) = 0._kind_phys
+        dlf_ql(i, k) = 0._kind_phys
+        dlf_qi(i, k) = 0._kind_phys
+        dlf_nl(i, k) = 0._kind_phys
+        dlf_ni(i, k) = 0._kind_phys
+      end do
     end do
 
-    det_ice(:ncol) = det_ice(:ncol)/1000._kind_phys  ! divide by density of water
+    ! One column per thread; levels in order (det_s and det_ice are sums over k).
+    !$acc parallel loop gang vector private(dum1)
+    do i = 1, size(det_s)
+      det_s(i) = 0._kind_phys
+      det_ice(i) = 0._kind_phys
+      if (i > ncol) cycle
+      !$acc loop seq
+      do k = top_lev, pver
+        if (t(i, k) > 268.15_kind_phys) then
+          dum1 = 0.0_kind_phys
+        elseif (t(i, k) < 238.15_kind_phys) then
+          dum1 = 1.0_kind_phys
+        else
+          dum1 = (268.15_kind_phys - t(i, k))/30._kind_phys
+        end if
+
+        ! If detrainment was done elsewhere, still update the variables used for output
+        ! assuming that the temperature split between liquid and ice is the same as assumed
+        ! here.
+        if (do_detrain) then
+          tend_cldliq(i, k) = dlf(i, k)*(1._kind_phys - dum1)
+          tend_cldice(i, k) = dlf(i, k)*dum1
+          ! dum2              = dlf(i,k) * ( 1._kind_phys - dum1 )
+          tend_numliq(i, k) = 3._kind_phys*(max(0._kind_phys, (dlf(i, k) - dlf2(i, k)))*(1._kind_phys - dum1))/ &
+                              (4._kind_phys*3.14_kind_phys*8.e-6_kind_phys**3*997._kind_phys) + & ! Deep    Convection
+                              3._kind_phys*(dlf2(i, k)*(1._kind_phys - dum1))/ &
+                              (4._kind_phys*3.14_kind_phys*10.e-6_kind_phys**3*997._kind_phys)     ! Shallow Convection
+          ! dum2              = dlf(i,k) * dum1
+          tend_numice(i, k) = 3._kind_phys*(max(0._kind_phys, (dlf(i, k) - dlf2(i, k)))*dum1)/ &
+                              (4._kind_phys*3.14_kind_phys*25.e-6_kind_phys**3*500._kind_phys) + & ! Deep    Convection
+                              3._kind_phys*(dlf2(i, k)*dum1)/ &
+                              (4._kind_phys*3.14_kind_phys*50.e-6_kind_phys**3*500._kind_phys)     ! Shallow Convection
+          tend_s(i, k) = dlf(i, k)*dum1*latice
+        else
+          tend_cldliq(i, k) = 0._kind_phys
+          tend_cldice(i, k) = 0._kind_phys
+          tend_numliq(i, k) = 0._kind_phys
+          tend_numice(i, k) = 0._kind_phys
+          tend_s(i, k) = 0._kind_phys
+        end if
+
+        ! Only rliq is saved from deep convection, which is the reserved liquid.  We need to keep
+        !   track of the integrals of ice and static energy that is effected from conversion to ice
+        !   so that the energy checker doesn't complain.
+        det_s(i) = det_s(i) + tend_s(i, k)*pdel(i, k)/gravit
+        det_ice(i) = det_ice(i) - tend_cldice(i, k)*pdel(i, k)/gravit
+
+        ! Targetted detrainment of convective liquid water either directly into the
+        ! existing liquid stratus or into the environment.
+        if (cu_det_st) then
+          dlf_T(i, k) = tend_s(i, k)/cpair
+          dlf_qv(i, k) = 0._kind_phys
+          dlf_ql(i, k) = tend_cldliq(i, k)
+          dlf_qi(i, k) = tend_cldice(i, k)
+          dlf_nl(i, k) = tend_numliq(i, k)
+          dlf_ni(i, k) = tend_numice(i, k)
+          tend_cldliq(i, k) = 0._kind_phys
+          tend_cldice(i, k) = 0._kind_phys
+          tend_numliq(i, k) = 0._kind_phys
+          tend_numice(i, k) = 0._kind_phys
+          tend_s(i, k) = 0._kind_phys
+          dpdlfliq(i, k) = 0._kind_phys
+          dpdlfice(i, k) = 0._kind_phys
+          shdlfliq(i, k) = 0._kind_phys
+          shdlfice(i, k) = 0._kind_phys
+          dpdlft(i, k) = 0._kind_phys
+          shdlft(i, k) = 0._kind_phys
+        else
+          dpdlfliq(i, k) = (dlf(i, k) - dlf2(i, k))*(1._kind_phys - dum1)
+          dpdlfice(i, k) = (dlf(i, k) - dlf2(i, k))*(dum1)
+          dpdlft(i, k) = (dlf(i, k) - dlf2(i, k))*dum1*latice/cpair
+
+          shdlfliq(i, k) = dlf2(i, k)*(1._kind_phys - dum1)
+          shdlfice(i, k) = dlf2(i, k)*(dum1)
+          shdlft(i, k) = dlf2(i, k)*dum1*latice/cpair
+        end if
+      end do
+      det_ice(i) = det_ice(i)/1000._kind_phys  ! divide by density of water
+    end do
+
+    !$acc end data
 
   end subroutine park_macrophysics_detrain_run
 

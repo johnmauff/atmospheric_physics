@@ -36,12 +36,20 @@ contains
     character(len=*),   intent(out)   :: errmsg  ! error message
     integer,            intent(out)   :: errflg  ! error flag
 
+    integer :: i, k
+
     errmsg = ''
     errflg = 0
 
     ! Beljaars et al SGO scheme incorporated here. It
     ! appears as a "3D" tau_damp_rate specification.
-    tau_damp_rate(:ncol,:pver) = tau_damp_rate(:ncol,:pver) + dragblj(:ncol,:pver)
+    ! present-or-copy clauses: no transfer when the cap keeps the arrays on the device
+    !$acc parallel loop gang vector collapse(2) copyin(dragblj) copy(tau_damp_rate)
+    do k = 1, pver
+      do i = 1, ncol
+        tau_damp_rate(i,k) = tau_damp_rate(i,k) + dragblj(i,k)
+      end do
+    end do
 
   end subroutine beljaars_add_wind_damping_rate_run
 

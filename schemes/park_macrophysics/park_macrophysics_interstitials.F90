@@ -68,22 +68,29 @@ contains
     integer,            intent(out)   :: errflg
 
     ! Local variables
-    integer :: k
+    integer :: i, k
 
     errmsg = ''
     errflg = 0
 
+    ! present-or-copy clauses: no transfer when the cap keeps the arrays on the device.
+    ! copy, not copyout, for the saved fields: levels above top_lev keep their values.
+    !$acc parallel loop gang vector collapse(2) &
+    !$acc   copyin(t, q_wv, cldice, cldliq, nlwat_bfb, numice) &
+    !$acc   copy(tcwat, qcwat, lcwat, iccwat, nlwat, niwat)
     do k = top_lev, pver
-      tcwat(:ncol, k)  = t(:ncol, k)
-      qcwat(:ncol, k)  = q_wv(:ncol, k)
-      lcwat(:ncol, k)  = cldliq(:ncol, k) + cldice(:ncol, k)
-      iccwat(:ncol, k) = cldice(:ncol, k)
-      ! NLWAT is saved from the sequential (cancellation-collapsed) droplet number, not the
-      ! prognostic: CAM derives its equilibrium nlwat from the collapsed state_loc, so this
-      ! keeps the reference state bit-for-bit with CAM while the prognostic carries the
-      ! accurate combined-tendency value. See park_macrophysics_run / nlwat_bfb.
-      nlwat(:ncol, k)  = nlwat_bfb(:ncol, k)
-      niwat(:ncol, k)  = numice(:ncol, k)
+      do i = 1, ncol
+        tcwat(i, k)  = t(i, k)
+        qcwat(i, k)  = q_wv(i, k)
+        lcwat(i, k)  = cldliq(i, k) + cldice(i, k)
+        iccwat(i, k) = cldice(i, k)
+        ! NLWAT is saved from the sequential (cancellation-collapsed) droplet number, not the
+        ! prognostic: CAM derives its equilibrium nlwat from the collapsed state_loc, so this
+        ! keeps the reference state bit-for-bit with CAM while the prognostic carries the
+        ! accurate combined-tendency value. See park_macrophysics_run / nlwat_bfb.
+        nlwat(i, k)  = nlwat_bfb(i, k)
+        niwat(i, k)  = numice(i, k)
+      end do
     end do
 
   end subroutine park_macrophysics_save_qtlcwat_run

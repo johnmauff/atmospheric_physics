@@ -69,32 +69,78 @@ subroutine pumas_downstream_exports_run(ncol, micro_nlev, cpair,          &
    character(len=*), intent(out) :: errmsg
    integer,          intent(out) :: errflg
 
+   integer :: i, k
+
    errmsg = ''
    errflg = 0
 
+   ! present-or-copy clauses: no transfer when the cap keeps the arrays on the device
+   !$acc data copyin(pumas_airT_tend, pumas_airq_tend, pumas_cldliq_tend,         &
+   !$acc             pumas_cldice_tend, pumas_numliq_tend, pumas_numice_tend,     &
+   !$acc             pumas_strat_liq_cldfrc)                                      &
+   !$acc      copyout(cc_t, cc_qv, cc_ql, cc_qi, cc_nl, cc_ni, cc_qlst, wsedl)
+
    ! Levels outside the microphysics window keep 0 (matches CAM's
    ! zero-initialized pbuf above top_lev).
-   cc_t    = 0._kind_phys
-   cc_qv   = 0._kind_phys
-   cc_ql   = 0._kind_phys
-   cc_qi   = 0._kind_phys
-   cc_nl   = 0._kind_phys
-   cc_ni   = 0._kind_phys
-   cc_qlst = 0._kind_phys
-   wsedl   = 0._kind_phys
-
    ! Window copy convention as in micro_pumas_ccpp_dimensions_post.
    ! Recipes verbatim from CAM micro_pumas_cam.F90:2569-2578.
-   cc_t(1:ncol,1:micro_nlev)    = pumas_airT_tend(1:ncol,:)/cpair
-   cc_qv(1:ncol,1:micro_nlev)   = pumas_airq_tend(1:ncol,:)
-   cc_ql(1:ncol,1:micro_nlev)   = pumas_cldliq_tend(1:ncol,:)
-   cc_qi(1:ncol,1:micro_nlev)   = pumas_cldice_tend(1:ncol,:)
-   cc_nl(1:ncol,1:micro_nlev)   = pumas_numliq_tend(1:ncol,:)
-   cc_ni(1:ncol,1:micro_nlev)   = pumas_numice_tend(1:ncol,:)
-   cc_qlst(1:ncol,1:micro_nlev) = pumas_cldliq_tend(1:ncol,:) /             &
-        max(0.01_kind_phys, pumas_strat_liq_cldfrc(1:ncol,:))
-   wsedl(1:ncol,1:micro_nlev)   = micro_proc_rates%vtrmc(1:ncol,:)
+   !$acc parallel loop gang vector collapse(2)
+   do k = 1, size(cc_t, 2)
+      do i = 1, size(cc_t, 1)
+         if (i <= ncol .and. k <= micro_nlev) then
+            cc_t(i,k)    = pumas_airT_tend(i,k)/cpair
+            cc_qv(i,k)   = pumas_airq_tend(i,k)
+            cc_ql(i,k)   = pumas_cldliq_tend(i,k)
+            cc_qi(i,k)   = pumas_cldice_tend(i,k)
+            cc_nl(i,k)   = pumas_numliq_tend(i,k)
+            cc_ni(i,k)   = pumas_numice_tend(i,k)
+            cc_qlst(i,k) = pumas_cldliq_tend(i,k) /                         &
+                 max(0.01_kind_phys, pumas_strat_liq_cldfrc(i,k))
+         else
+            cc_t(i,k)    = 0._kind_phys
+            cc_qv(i,k)   = 0._kind_phys
+            cc_ql(i,k)   = 0._kind_phys
+            cc_qi(i,k)   = 0._kind_phys
+            cc_nl(i,k)   = 0._kind_phys
+            cc_ni(i,k)   = 0._kind_phys
+            cc_qlst(i,k) = 0._kind_phys
+         end if
+      end do
+   end do
+
+   ! The process rates are host data (micro_pumas_ccpp copies them back
+   ! after micro_pumas_tend): pass the component as a plain array.
+   call copy_sedimentation_velocity(ncol, micro_nlev, micro_proc_rates%vtrmc, wsedl)
+
+   !$acc end data
 
 end subroutine pumas_downstream_exports_run
+
+!> WSEDL = vtrmc on the microphysics window, 0 elsewhere. wsedl is present
+!! (the caller's data region); vtrmc is copied in.
+subroutine copy_sedimentation_velocity(ncol, micro_nlev, vtrmc, wsedl)
+
+   use ccpp_kinds,  only: kind_phys
+   use pumas_kinds, only: pumas_r8=>kind_r8
+
+   integer,         intent(in)  :: ncol
+   integer,         intent(in)  :: micro_nlev
+   real(pumas_r8),  intent(in)  :: vtrmc(:,:)
+   real(kind_phys), intent(out) :: wsedl(:,:)
+
+   integer :: i, k
+
+   !$acc parallel loop gang vector collapse(2) copyin(vtrmc) present(wsedl)
+   do k = 1, size(wsedl, 2)
+      do i = 1, size(wsedl, 1)
+         if (i <= ncol .and. k <= micro_nlev) then
+            wsedl(i,k) = vtrmc(i,k)
+         else
+            wsedl(i,k) = 0._kind_phys
+         end if
+      end do
+   end do
+
+end subroutine copy_sedimentation_velocity
 
 end module pumas_downstream_exports

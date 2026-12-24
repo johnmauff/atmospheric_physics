@@ -25,10 +25,18 @@ contains
     character(len=*),   intent(out)   :: errmsg
     integer,            intent(out)   :: errflg
 
+    integer :: i, k
+
     errmsg = ''
     errflg = 0
 
-    concld_old(:ncol, :pver) = concld(:ncol, :pver)
+    ! present-or-copy clauses: no transfer when the cap keeps the arrays on the device
+    !$acc parallel loop gang vector collapse(2) copyin(concld) copy(concld_old)
+    do k = 1, pver
+      do i = 1, ncol
+        concld_old(i, k) = concld(i, k)
+      end do
+    end do
 
   end subroutine park_macrophysics_save_concld_run
 
