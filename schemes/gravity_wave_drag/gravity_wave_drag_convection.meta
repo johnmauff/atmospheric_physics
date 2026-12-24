@@ -95,11 +95,11 @@
   type = real | kind = kind_phys
   dimensions = ()
   intent = in
-[ p ]
-  standard_name = vertical_moist_pressure_coordinates_for_gravity_wave_drag
+[ pint ]
+  standard_name = air_pressure_at_interface
   units = Pa
-  type = coords1d
-  dimensions = ()
+  type = real | kind = kind_phys
+  dimensions = (horizontal_loop_extent, vertical_interface_dimension)
   intent = in
 [ vramp ]
   standard_name = gravity_wave_drag_tapering_coefficients

@@ -40,6 +40,12 @@ module gravity_wave_drag_convection
   type(GWBand)          :: band_mid
   logical               :: is_band_initialized = .false.
 
+  ! Copies of the deep table for the GPU kernels of the deep run (entered on
+  ! the device in its init): the heating depths and source spectra of
+  ! beres_dp_desc, as plain arrays (the kernels never index the derived type).
+  real(kind_phys), allocatable :: beres_dp_hd(:)
+  real(kind_phys), allocatable :: beres_dp_mfcc(:, :, :)
+
 contains
 
   ! Initialize gravity waves from convection and read in source spectra.
@@ -105,15 +111,33 @@ contains
     end if
 
     call gw_init_beres_desc(masterproc, iulog, gw_drag_file_dp, band_mid, beres_dp_desc, errmsg, errflg)
+    if (errflg /= 0) return
+
+    ! Device copies of the table for the deep run's kernels.
+    if (allocated(beres_dp_hd)) then
+      !$acc exit data delete(beres_dp_hd, beres_dp_mfcc)
+      deallocate(beres_dp_hd, beres_dp_mfcc)
+    end if
+    allocate(beres_dp_hd(beres_dp_desc%maxh), &
+             beres_dp_mfcc(beres_dp_desc%maxh, -beres_dp_desc%maxuh:beres_dp_desc%maxuh, &
+                           -band_mid%ngwv:band_mid%ngwv), stat=errflg, errmsg=errmsg)
+    if (errflg /= 0) return
+    beres_dp_hd(:) = beres_dp_desc%hd(:)
+    beres_dp_mfcc(:, :, :) = beres_dp_desc%mfcc(:, :, :)
+    !$acc enter data copyin(beres_dp_hd, beres_dp_mfcc)
   end subroutine gravity_wave_drag_convection_deep_init
 
   ! Convective gravity waves (Beres scheme, deep).
+  ! Column kernels (GPU), the arithmetic per column that of the former array
+  ! code: pressure coordinates from pint, the Beres source, the drag profile
+  ! (gw_drag_prof_column), directional stresses, and the momentum and energy
+  ! fixers. The data clauses copy only what is not already on the device.
 !> \section arg_table_gravity_wave_drag_convection_deep_run Argument Table
 !! \htmlinclude gravity_wave_drag_convection_deep_run.html
   subroutine gravity_wave_drag_convection_deep_run(&
              ncol, pver, pverp, pcnst, &
              dt, &
-             p, vramp, &
+             pint, vramp, &
              pi, cpair, &
              effgw_beres_dp, &
              gw_apply_tndmax, &
@@ -133,19 +157,18 @@ contains
              taucd_west, taucd_east, taucd_south, taucd_north, &
              errmsg, errflg)
 
-    use coords_1d, only: coords1d
-    use gw_common, only: energy_change, energy_fixer
-    use gw_common, only: momentum_flux, momentum_fixer
-    use gw_common, only: gw_drag_prof
-    use gw_common, only: calc_taucd
+    use gw_common, only: gw_drag_prof_column, energy_change_column
+    use gw_common, only: calc_taucd_column, momentum_fixer_column, energy_fixer_column
+    use gw_common, only: qbo_hdepth_scaling
     use gw_common, only: west, east, south, north
+    use atmos_phys_fin_vol_solver, only: fin_vol_coords_column
 
     integer,            intent(in)    :: ncol
     integer,            intent(in)    :: pver
     integer,            intent(in)    :: pverp
     integer,            intent(in)    :: pcnst
     real(kind_phys),    intent(in)    :: dt
-    type(coords1d),     intent(in)    :: p                        ! Pressure coordinates [Pa]
+    real(kind_phys),    intent(in)    :: pint(:,:)                ! Air pressure at interfaces [Pa]
     real(kind_phys),    intent(in)    :: vramp(:)                 ! Ramping profile for gravity wave drag [1]
     real(kind_phys),    intent(in)    :: pi                       ! Mathematical constant pi [1]
     real(kind_phys),    intent(in)    :: cpair                    ! Specific heat of dry air at constant pressure [J kg-1 K-1]
@@ -196,7 +219,7 @@ contains
     character(len=512), intent(out)   :: errmsg
     integer, intent(out)              :: errflg
 
-    integer :: k, m
+    integer :: i, k, l, m
 
     ! Wavenumber fields
     real(kind_phys) :: tau(ncol, -band_mid%ngwv:band_mid%ngwv, pverp)
@@ -207,7 +230,7 @@ contains
     real(kind_phys) :: taucd(ncol, pverp, 4)
 
     ! Momentum fluxes used by fixer.
-    real(kind_phys) :: um_flux(ncol), vm_flux(ncol)
+    real(kind_phys) :: um_flux, vm_flux
 
     ! Energy change used by fixer.
     real(kind_phys) :: de(ncol)
@@ -216,125 +239,171 @@ contains
 
     real(kind_phys) :: egwdffi(ncol, pverp)
 
+    ! Heating tendency including the gravity wave heating (energy check).
+    real(kind_phys) :: dsdt(ncol, pver)
+
+    ! Pressure coordinates from pint (Coords1D's mid, del, rdel, rdst).
+    real(kind_phys) :: mid(ncol, pver), del(ncol, pver), rdel(ncol, pver)
+    real(kind_phys) :: rdst(ncol, pver-1)
+
+    ! Work arrays of gw_drag_prof_column.
+    real(kind_phys) :: egwdffm(ncol, pver), dpidz_sq(ncol, pver+1)
+    real(kind_phys) :: ca(ncol, pver), ze(ncol, pver), dnom(ncol, pver)
+    real(kind_phys) :: qwork(ncol, pver)
+
+    ! Band and source description as kernel scalars and arrays.
+    integer         :: ngwv
+    real(kind_phys) :: kwv, effkwv, dc, qbo_scale
+    real(kind_phys) :: cref(-band_mid%ngwv:band_mid%ngwv)
+    integer         :: ksrc, maxh, maxuh
+    logical         :: storm_shift
+    real(kind_phys) :: min_hdepth
+
+    ! Lowest source and tendency levels over all columns.
+    integer :: kbot_src, kbot_tend
+
     errmsg = ''
     errflg = 0
 
-    tau  = 0._kind_phys
-    gwut = 0._kind_phys
-    phase_speeds = 0._kind_phys
+    ngwv   = band_mid%ngwv
+    kwv    = band_mid%kwv
+    effkwv = band_mid%effkwv
+    dc     = band_mid%dc
+    cref(:) = band_mid%cref(:)
+    qbo_scale = qbo_hdepth_scaling
+    ksrc        = beres_dp_desc%k
+    storm_shift = beres_dp_desc%storm_shift
+    min_hdepth  = beres_dp_desc%min_hdepth
+    maxh        = beres_dp_desc%maxh
+    maxuh       = beres_dp_desc%maxuh
 
-    egwdffi(:,:) = 0._kind_phys
+    ! present-or-copy clauses: no transfer when the cap keeps the arrays on the device
+    !$acc data copyin(pint, vramp, u, v, t, q, dse, piln, rhoi, nm, ni, kvt_gw, ttend_dp, zm, &
+    !$acc             lat, cref) &
+    !$acc      copy(tend_q, tend_u, tend_v, tend_s, flx_heat, egwdffi_tot) &
+    !$acc      copyout(src_level, tend_level, ubm, ubi, xv, yv, hdepth, maxq0, &
+    !$acc              utgw, vtgw, ttgw, qtgw, dttdf, dttke, &
+    !$acc              taucd_west, taucd_east, taucd_south, taucd_north) &
+    !$acc      create(tau, gwut, phase_speeds, taucd, de, effgw, egwdffi, dsdt, &
+    !$acc             mid, del, rdel, rdst, egwdffm, dpidz_sq, ca, ze, dnom, qwork)
 
-    ! Efficiency of gravity wave momentum transfer.
-    ! This is really only to remove the pole points.
-    where (pi/2._kind_phys - abs(lat(:)) >= 4*epsilon(1._kind_phys))
-      effgw(:) = effgw_beres_dp
-    elsewhere
-      effgw(:) = 0._kind_phys
-    end where
+    ! Efficiency of gravity wave momentum transfer (this is really only to
+    ! remove the pole points), the pressure coordinates, and the wave
+    ! sources for the Beres deep scheme.
+    kbot_src = -huge(1)
+    kbot_tend = -huge(1)
+    !$acc parallel loop gang vector default(present) private(k, l) &
+    !$acc   reduction(max:kbot_src, kbot_tend)
+    do i = 1, ncol
+      !$acc loop seq
+      do k = 1, pverp
+        !$acc loop seq
+        do l = -ngwv, ngwv
+          tau(i, l, k) = 0._kind_phys
+        end do
+      end do
+      !$acc loop seq
+      do l = -ngwv, ngwv
+        !$acc loop seq
+        do k = 1, pver
+          gwut(i, k, l) = 0._kind_phys
+        end do
+        phase_speeds(i, l) = 0._kind_phys
+      end do
+      !$acc loop seq
+      do k = 1, pverp
+        egwdffi(i, k) = 0._kind_phys
+      end do
 
-    ! Determine wave sources for Beres deep scheme
-    call gw_beres_src( &
-      ncol        = ncol, &
-      pver        = pver, &
-      desc        = beres_dp_desc, &
-      u           = u(:,:), &
-      v           = v(:,:), &
-      netdt       = ttend_dp(:,:), &
-      zm          = zm(:,:), &
-      ! Output arguments
-      src_level   = src_level(:), &
-      tend_level  = tend_level(:), &
-      tau         = tau(:,-band_mid%ngwv:band_mid%ngwv,:pverp), &
-      ubm         = ubm(:,:pver), &
-      ubi         = ubi(:,:pverp), &
-      xv          = xv(:), &
-      yv          = yv(:), &
-      c           = phase_speeds(:,-band_mid%ngwv:band_mid%ngwv), &
-      hdepth      = hdepth(:), &
-      maxq0       = maxq0(:))
+      if (pi/2._kind_phys - abs(lat(i)) >= 4*epsilon(1._kind_phys)) then
+        effgw(i) = effgw_beres_dp
+      else
+        effgw(i) = 0._kind_phys
+      end if
 
-    ! Solve for the drag profile with Beres source spectrum.
-    call gw_drag_prof( &
-      ncol                = ncol, &
-      band                = band_mid, &
-      p                   = p, &
-      src_level           = src_level, &
-      tend_level          = tend_level, &
-      dt                  = dt, &
-      t                   = t(:,:), &
-      vramp               = vramp, &
-      piln                = piln(:,:), &
-      rhoi                = rhoi(:,:), &
-      nm                  = nm(:,:), &
-      ni                  = ni(:,:), &
-      ubm                 = ubm(:,:), &
-      ubi                 = ubi(:,:), &
-      xv                  = xv(:), &
-      yv                  = yv(:), &
-      effgw               = effgw(:), &
-      c                   = phase_speeds(:,-band_mid%ngwv:band_mid%ngwv), &
-      kvtt                = kvt_gw(:,:), &
-      q                   = q(:,:,:), &
-      dse                 = dse(:,:), &
-      lapply_effgw_in     = gw_apply_tndmax, &
-      ! Input/output arguments
-      tau                 = tau(:,-band_mid%ngwv:band_mid%ngwv,:pverp), &
-      ! Output arguments
-      utgw                = utgw(:,:pver), &
-      vtgw                = vtgw(:,:pver), &
-      ttgw                = ttgw(:,:pver), &
-      qtgw                = qtgw(:,:pver,:pcnst), &
-      egwdffi             = egwdffi(:,:pverp), &
-      gwut                = gwut(:,:pver,-band_mid%ngwv:band_mid%ngwv), &
-      dttdf               = dttdf(:,:pver), &
-      dttke               = dttke(:,:pver))
+      call fin_vol_coords_column(i, pver, pint, mid, del, rdel, rdst)
 
-    ! Project stress into directional components.
-    taucd = calc_taucd(ncol, band_mid%ngwv, tend_level, tau, phase_speeds, xv, yv, ubi)
+      ! Determine wave sources for Beres deep scheme
+      call gw_beres_src_column(i, pver, ngwv, dc, cref, &
+                               ksrc, storm_shift, min_hdepth, &
+                               maxh, maxuh, beres_dp_hd, beres_dp_mfcc, &
+                               qbo_scale, u, v, ttend_dp, zm, &
+                               src_level, tend_level, tau, ubm, ubi, xv, yv, &
+                               phase_speeds, hdepth, maxq0)
 
-    ! Make copies for diagnostics.
-    taucd_west(:,:pverp)  = taucd(:,:pverp,west)
-    taucd_east(:,:pverp)  = taucd(:,:pverp,east)
-    taucd_south(:,:pverp) = taucd(:,:pverp,south)
-    taucd_north(:,:pverp) = taucd(:,:pverp,north)
-
-    ! Add the diffusion coefficients
-    do k = 1, pverp
-      egwdffi_tot(:,k) = egwdffi_tot(:,k) + egwdffi(:,k)
+      kbot_src = max(kbot_src, src_level(i))
+      kbot_tend = max(kbot_tend, tend_level(i))
     end do
 
-    ! Store constituents tendencies
-    do m = 1, pcnst
+    !$acc parallel loop gang vector default(present) private(k, m, um_flux, vm_flux)
+    do i = 1, ncol
+      ! Solve for the drag profile with Beres source spectrum.
+      call gw_drag_prof_column(i, ngwv, kwv, effkwv, kbot_src, kbot_tend, &
+                               src_level, tend_level, dt, &
+                               t, vramp, piln, rhoi, nm, ni, ubm, ubi, xv, yv, &
+                               effgw, phase_speeds, kvt_gw, q, dse, del, rdel, rdst, &
+                               tau, utgw, vtgw, ttgw, qtgw, egwdffi, gwut, dttdf, dttke, &
+                               egwdffm, dpidz_sq, ca, ze, dnom, qwork, &
+                               lapply_effgw_in=gw_apply_tndmax)
+
+      ! Project stress into directional components.
+      call calc_taucd_column(i, ngwv, tend_level, tau, phase_speeds, xv, yv, ubi, taucd)
+
+      ! Make copies for diagnostics.
+      !$acc loop seq
+      do k = 1, pverp
+        taucd_west(i, k)  = taucd(i, k, west)
+        taucd_east(i, k)  = taucd(i, k, east)
+        taucd_south(i, k) = taucd(i, k, south)
+        taucd_north(i, k) = taucd(i, k, north)
+      end do
+
+      ! Add the diffusion coefficients
+      !$acc loop seq
+      do k = 1, pverp
+        egwdffi_tot(i, k) = egwdffi_tot(i, k) + egwdffi(i, k)
+      end do
+
+      ! Store constituents tendencies
+      !$acc loop seq
+      do m = 1, pcnst
+        !$acc loop seq
+        do k = 1, pver
+           tend_q(i, k, m) = tend_q(i, k, m) + qtgw(i, k, m)
+        end do
+      end do
+
+      ! Find momentum flux, and use it to fix the wind tendencies below
+      ! the gravity wave region (momentum_flux, momentum_fixer).
+      um_flux = taucd(i, tend_level(i) + 1, east) + &
+                taucd(i, tend_level(i) + 1, west)
+      vm_flux = taucd(i, tend_level(i) + 1, north) + &
+                taucd(i, tend_level(i) + 1, south)
+      call momentum_fixer_column(i, pver, tend_level, pint, um_flux, vm_flux, utgw, vtgw)
+
+      ! Add the momentum tendencies to the output tendency arrays.
+      !$acc loop seq
       do k = 1, pver
-         tend_q(:,k,m) = tend_q(:,k,m) + qtgw(:,k,m)
+        tend_u(i, k) = tend_u(i, k) + utgw(i, k)
+        tend_v(i, k) = tend_v(i, k) + vtgw(i, k)
+        dsdt(i, k) = tend_s(i, k) + ttgw(i, k)
+      end do
+
+      ! Find energy change in the current state, and use fixer to apply
+      ! the difference in lower levels.
+      call energy_change_column(i, pver, dt, del, u, v, tend_u, tend_v, dsdt, de)
+      call energy_fixer_column(i, pver, tend_level, pint, de(i) - flx_heat(i), ttgw)
+
+      !$acc loop seq
+      do k = 1, pver
+        tend_s(i, k) = tend_s(i, k) + ttgw(i, k)
+        ! Change ttgw to a temperature tendency before outputting it.
+        ! FIXME: some places use cpairv (e.g., orographic) but cpair is used here. hplin 8/14/25
+        ttgw(i, k) = ttgw(i, k) / cpair
       end do
     end do
 
-    ! Find momentum flux, and use it to fix the wind tendencies below
-    ! the gravity wave region.
-    call momentum_flux(tend_level, taucd, um_flux, vm_flux)
-    call momentum_fixer(tend_level, p, um_flux, vm_flux, utgw, vtgw)
-
-    ! Add the momentum tendencies to the output tendency arrays.
-    do k = 1, pver
-      tend_u(:,k) = tend_u(:,k) + utgw(:,k)
-      tend_v(:,k) = tend_v(:,k) + vtgw(:,k)
-    end do
-
-    ! Find energy change in the current state, and use fixer to apply
-    ! the difference in lower levels.
-    call energy_change(dt, p, u, v, tend_u(:,:), &
-        tend_v(:,:), tend_s(:,:)+ttgw, de)
-    call energy_fixer(tend_level, p, de-flx_heat(:), ttgw)
-
-    do k = 1, pver
-      tend_s(:,k) = tend_s(:,k) + ttgw(:,k)
-    end do
-
-    ! Change ttgw to a temperature tendency before outputting it.
-    ! FIXME: some places use cpairv (e.g., orographic) but cpair is used here. hplin 8/14/25
-    ttgw = ttgw / cpair
+    !$acc end data
 
   end subroutine gravity_wave_drag_convection_deep_run
 
@@ -724,12 +793,12 @@ contains
   !
   ! The parameterization is assumed to operate only where water vapor
   ! concentrations are negligible in determining the density.
+  ! Host loop over gw_beres_src_column (all columns).
   subroutine gw_beres_src(ncol, pver, &
                           desc, &
                           u, v, &
                           netdt, zm, src_level, tend_level, tau, ubm, ubi, xv, yv, &
                           c, hdepth, maxq0)
-    use gw_utils, only: get_unit_vector, dot_2d, midpoint_interp, index_of_nearest
     use gw_common, only: qbo_hdepth_scaling
 
 !------------------------------Arguments--------------------------------
@@ -762,46 +831,122 @@ contains
     ! Heating depth [m] and maximum heating in each column.
     real(kind_phys), intent(out) :: hdepth(:), maxq0(:)
 
+    integer :: i
+
+    do i = 1, ncol
+      call gw_beres_src_column(i, pver, band_mid%ngwv, band_mid%dc, band_mid%cref, &
+                               desc%k, desc%storm_shift, desc%min_hdepth, &
+                               desc%maxh, desc%maxuh, desc%hd, desc%mfcc, &
+                               qbo_hdepth_scaling, u, v, netdt, zm, &
+                               src_level, tend_level, tau, ubm, ubi, xv, yv, &
+                               c, hdepth, maxq0)
+    end do
+
+  end subroutine gw_beres_src
+
+  ! Beres source spectrum for column icol: the arithmetic of the former
+  ! all-column code, per column. The level searches stop at the same level
+  ! for each column (they only set unset indices), the loops over the
+  ! heating range run over topi..boti of this column in the same order, and
+  ! the table spectrum is shifted (eoshift), scaled and filtered per phase
+  ! speed. Arrays are passed whole, (ncol, ...); only column icol is read
+  ! or written. The source description (desc) is passed as its components.
+  subroutine gw_beres_src_column(icol, pver, ngwv, dc, cref, &
+                                 ksrc, storm_shift, min_hdepth, &
+                                 maxh, maxuh, hd, mfcc, &
+                                 qbo_scale, u, v, netdt, zm, &
+                                 src_level, tend_level, tau, ubm, ubi, xv, yv, &
+                                 c, hdepth, maxq0)
+    !$acc routine seq
+
+!------------------------------Arguments--------------------------------
+    ! Column index, number of levels.
+    integer, intent(in) :: icol, pver
+    ! Band: waves either side of zero, phase speed spacing, reference
+    ! phase speeds (GWBand's ngwv, dc, cref).
+    integer, intent(in) :: ngwv
+    real(kind_phys), intent(in) :: dc
+    real(kind_phys), intent(in) :: cref(-ngwv:)
+    ! Source description (BeresSourceDesc's k, storm_shift, min_hdepth,
+    ! maxh, maxuh, hd, mfcc).
+    integer, intent(in) :: ksrc
+    logical, intent(in) :: storm_shift
+    real(kind_phys), intent(in) :: min_hdepth
+    integer, intent(in) :: maxh, maxuh
+    real(kind_phys), intent(in) :: hd(:)
+    real(kind_phys), intent(in) :: mfcc(:, -maxuh:, -ngwv:)
+    ! Heating depth scaling (gw_common's qbo_hdepth_scaling).
+    real(kind_phys), intent(in) :: qbo_scale
+
+    ! Midpoint zonal/meridional winds.
+    real(kind_phys), intent(in) :: u(:, :), v(:, :)
+    ! Heating rate due to convection.
+    real(kind_phys), intent(in) :: netdt(:, :)
+    ! Midpoint altitudes.
+    real(kind_phys), intent(in) :: zm(:, :)
+
+    ! Indices of top gravity wave source level and lowest level where wind
+    ! tendencies are allowed.
+    integer, intent(inout) :: src_level(:)
+    integer, intent(inout) :: tend_level(:)
+
+    ! Wave Reynolds stress.
+    real(kind_phys), intent(inout) :: tau(:, -ngwv:, :)
+    ! Projection of wind at midpoints and interfaces.
+    real(kind_phys), intent(inout) :: ubm(:, :), ubi(:, :)
+    ! Unit vectors of source wind (zonal and meridional components).
+    real(kind_phys), intent(inout) :: xv(:), yv(:)
+    ! Phase speeds.
+    real(kind_phys), intent(inout) :: c(:, -ngwv:)
+
+    ! Heating depth [m] and maximum heating in each column.
+    real(kind_phys), intent(inout) :: hdepth(:), maxq0(:)
+
 !---------------------------Local Storage-------------------------------
-    ! Column and level indices.
-    integer :: i, k
+    ! Level, wavenumber and table indices.
+    integer :: k, l, j
 
     ! Zonal/meridional wind at roughly the level where the convection occurs.
-    real(kind_phys) :: uconv(ncol), vconv(ncol)
+    real(kind_phys) :: uconv, vconv
+    ! Source wind magnitude and unit vector (gw_utils' get_unit_vector).
+    real(kind_phys) :: mag, xvi, yvi
 
     ! Maximum heating rate.
-    real(kind_phys) :: q0(ncol)
+    real(kind_phys) :: q0
 
     ! Bottom/top heating range index.
-    integer  :: boti(ncol), topi(ncol)
+    integer  :: boti, topi
     ! Index for looking up heating depth dimension in the table.
-    integer  :: hd_idx(ncol)
+    integer  :: hd_idx
     ! Mean wind in heating region.
-    real(kind_phys) :: uh(ncol)
+    real(kind_phys) :: uh
     ! Min/max wavenumber for critical level filtering.
-    integer :: Umini(ncol), Umaxi(ncol)
-    ! Source level tau for a column.
-    real(kind_phys) :: tau0(-band_mid%ngwv:band_mid%ngwv)
+    integer :: Umini, Umaxi
+    ! Source level tau for one phase speed.
+    real(kind_phys) :: tau0
     ! Speed of convective cells relative to storm.
-    real(kind_phys) :: CS(ncol)
+    real(kind_phys) :: CS
     ! Index to shift spectra relative to ground.
     integer :: shift
+    ! Table column (nint(uh)).
+    integer :: iuh
 
     ! Heating rate conversion factor.
     real(kind_phys), parameter :: CF = 20._kind_phys
     ! Averaging length.
     real(kind_phys), parameter :: AL = 1.0e5_kind_phys
 
-    character(len=*), parameter :: sub = 'gw_beres_src'
-
     !----------------------------------------------------------------------
     ! Initialize tau array
     !----------------------------------------------------------------------
 
-    tau = 0.0_kind_phys
-    hdepth = 0.0_kind_phys
+    do k = 1, pver + 1
+      do l = -ngwv, ngwv
+        tau(icol, l, k) = 0.0_kind_phys
+      end do
+    end do
+    hdepth(icol) = 0.0_kind_phys
     q0 = 0.0_kind_phys
-    tau0 = 0.0_kind_phys
 
     !------------------------------------------------------------------------
     ! Determine wind and unit vectors approximately at the source level, then
@@ -809,25 +954,39 @@ contains
     !------------------------------------------------------------------------
 
     ! Source wind speed and direction.
-    uconv = u(:, desc%k)
-    vconv = v(:, desc%k)
+    uconv = u(icol, ksrc)
+    vconv = v(icol, ksrc)
 
     ! The bottom interface is not set below (unused), but is defined at return.
-    ubi = 0._kind_phys
+    do k = 1, pver + 1
+      ubi(icol, k) = 0._kind_phys
+    end do
 
     ! Get the unit vector components and magnitude at the source level.
-    call get_unit_vector(uconv, vconv, xv, yv, ubi(:, desc%k + 1))
+    mag = sqrt(uconv*uconv + vconv*vconv)
+    if (mag > 0._kind_phys) then
+      xvi = uconv/mag
+      yvi = vconv/mag
+    else
+      xvi = 0._kind_phys
+      yvi = 0._kind_phys
+    end if
+    xv(icol) = xvi
+    yv(icol) = yvi
+    ubi(icol, ksrc + 1) = mag
 
     ! Project the local wind at midpoints onto the source wind.
     do k = 1, pver
-      ubm(:, k) = dot_2d(u(:, k), v(:, k), xv, yv)
+      ubm(icol, k) = u(icol, k)*xvi + v(icol, k)*yvi
     end do
 
     ! Compute the interface wind projection by averaging the midpoint winds.
     ! Use the top level wind at the top interface.
-    ubi(:, 1) = ubm(:, 1)
+    ubi(icol, 1) = ubm(icol, 1)
 
-    ubi(:, 2:pver) = midpoint_interp(ubm)
+    do k = 1, pver - 1
+      ubi(icol, k + 1) = 0.5_kind_phys*(ubm(icol, k) + ubm(icol, k + 1))
+    end do
 
     !-----------------------------------------------------------------------
     ! Calculate heating depth.
@@ -840,72 +999,69 @@ contains
     boti = 0
     topi = 0
     do k = pver, 1, -1
-      do i = 1, ncol
-        if (boti(i) == 0) then
-          ! Detect if we are outside the top of range (where z = 20 km).
-          if (zm(i, k) >= 20000._kind_phys) then
-            boti(i) = k
-            topi(i) = k
-          else
-            ! First spot where heating rate is positive.
-            if (netdt(i, k) > 0.0_kind_phys) boti(i) = k
-          end if
+      if (boti == 0) then
+        ! Detect if we are outside the top of range (where z = 20 km).
+        if (zm(icol, k) >= 20000._kind_phys) then
+          boti = k
+          topi = k
+        else
+          ! First spot where heating rate is positive.
+          if (netdt(icol, k) > 0.0_kind_phys) boti = k
         end if
-      end do
-      ! When all done, exit
-      if (all(boti /= 0)) exit
+      end if
+      ! When done, exit
+      if (boti /= 0) exit
     end do
 
     do k = 1, pver
-      do i = 1, ncol
-        if (topi(i) == 0) then
-          ! First spot where heating rate is positive.
-          if ((netdt(i, k) > 0.0_kind_phys) .AND. (zm(i, k) <= 20000._kind_phys)) topi(i) = k - 1
-        end if
-      end do
-      ! When all done, exit
-      if (all(topi /= 0)) exit
+      if (topi == 0) then
+        ! First spot where heating rate is positive.
+        if ((netdt(icol, k) > 0.0_kind_phys) .AND. (zm(icol, k) <= 20000._kind_phys)) topi = k - 1
+      end if
+      ! When done, exit
+      if (topi /= 0) exit
     end do
 
     ! Heating depth in m.
-    hdepth = [((zm(i, topi(i)) - zm(i, boti(i))), i=1, ncol)]
+    hdepth(icol) = zm(icol, topi) - zm(icol, boti)
 
     ! J. Richter: this is an effective reduction of the GW phase speeds (needed to drive the QBO)
-    hdepth = max(1000._kind_phys, hdepth*qbo_hdepth_scaling)
+    hdepth(icol) = max(1000._kind_phys, hdepth(icol)*qbo_scale)
 
-    hd_idx = index_of_nearest(hdepth, desc%hd)
+    ! gw_utils' index_of_nearest
+    hd_idx = 1
+    do j = 1, maxh - 1
+      if (hdepth(icol) > (hd(j) + hd(j + 1))/2._kind_phys) hd_idx = j + 1
+    end do
 
     ! hd_idx=0 signals that a heating depth is too shallow, i.e. that it is
     ! either not big enough for the lowest table entry, or it is below the
     ! minimum allowed for this convection type.
     ! Values above the max in the table still get the highest value, though.
-    where (hdepth < max(desc%min_hdepth, desc%hd(1))) hd_idx = 0
+    if (hdepth(icol) < max(min_hdepth, hd(1))) hd_idx = 0
 
     ! Maximum heating rate.
-    do k = minval(topi), maxval(boti)
-      where (k >= topi .and. k <= boti)
-        q0 = max(q0, netdt(:, k))
-      end where
+    do k = topi, boti
+      q0 = max(q0, netdt(icol, k))
     end do
 
     !output max heating rate in K/day
-    maxq0 = q0*24._kind_phys*3600._kind_phys
+    maxq0(icol) = q0*24._kind_phys*3600._kind_phys
 
     ! Multipy by conversion factor
     q0 = q0*CF
 
-    if (desc%storm_shift) then
+    CS = 0._kind_phys
+    if (storm_shift) then
 
       ! Find the cell speed where the storm speed is > 10 m/s.
       ! Storm speed is taken to be the source wind speed.
-      CS = sign(max(abs(ubm(:, desc%k)) - 10._kind_phys, 0._kind_phys), ubm(:, desc%k))
+      CS = sign(max(abs(ubm(icol, ksrc)) - 10._kind_phys, 0._kind_phys), ubm(icol, ksrc))
 
       ! Average wind in heating region, relative to storm cells.
       uh = 0._kind_phys
-      do k = minval(topi), maxval(boti)
-        where (k >= topi .and. k <= boti)
-          uh = uh + ubm(:, k)/(boti - topi + 1)
-        end where
+      do k = topi, boti
+        uh = uh + ubm(icol, k)/(boti - topi + 1)
       end do
 
       uh = uh - CS
@@ -914,77 +1070,67 @@ contains
 
       ! For shallow convection, wind is relative to ground, and "heating
       ! region" wind is just the source level wind.
-      uh = ubm(:, desc%k)
+      uh = ubm(icol, ksrc)
 
     end if
 
     ! Limit uh to table range.
-    uh = min(uh, real(desc%maxuh, kind_phys))
-    uh = max(uh, -real(desc%maxuh, kind_phys))
+    uh = min(uh, real(maxuh, kind_phys))
+    uh = max(uh, -real(maxuh, kind_phys))
 
     ! Speeds for critical level filtering.
-    Umini = band_mid%ngwv
-    Umaxi = -band_mid%ngwv
-    do k = minval(topi), maxval(boti)
-      where (k >= topi .and. k <= boti)
-        Umini = min(Umini, nint(ubm(:, k)/band_mid%dc))
-        Umaxi = max(Umaxi, nint(ubm(:, k)/band_mid%dc))
-      end where
+    Umini = ngwv
+    Umaxi = -ngwv
+    do k = topi, boti
+      Umini = min(Umini, nint(ubm(icol, k)/dc))
+      Umaxi = max(Umaxi, nint(ubm(icol, k)/dc))
     end do
 
-    Umini = max(Umini, -band_mid%ngwv)
-    Umaxi = min(Umaxi, band_mid%ngwv)
+    Umini = max(Umini, -ngwv)
+    Umaxi = min(Umaxi, ngwv)
 
-    !-----------------------------------------------------------------------
-    ! Gravity wave sources
-    !-----------------------------------------------------------------------
-    ! Start loop over all columns.
-    !-----------------------------------------------------------------------
-    do i = 1, ncol
+    !---------------------------------------------------------------------
+    ! Look up spectrum only if the heating depth is large enough, else set
+    ! tau0 = 0.
+    !---------------------------------------------------------------------
 
-      !---------------------------------------------------------------------
-      ! Look up spectrum only if the heating depth is large enough, else set
-      ! tau0 = 0.
-      !---------------------------------------------------------------------
+    if (hd_idx > 0) then
 
-      if (hd_idx(i) > 0) then
+      ! For deep convection, the wind was relative to storm cells, so
+      ! shift the spectrum so that it is now relative to the ground
+      ! (eoshift: element l takes the table value at l + shift, 0 beyond).
+      shift = 0
+      if (storm_shift) shift = -nint(CS/dc)
+      iuh = nint(uh)
 
-        !------------------------------------------------------------------
+      do l = -ngwv, ngwv
         ! Look up the spectrum using depth and uh.
-        !------------------------------------------------------------------
-
-        tau0 = desc%mfcc(hd_idx(i), nint(uh(i)), :)
-
-        if (desc%storm_shift) then
-          ! For deep convection, the wind was relative to storm cells, so
-          ! shift the spectrum so that it is now relative to the ground.
-          shift = -nint(CS(i)/band_mid%dc)
-          tau0 = eoshift(tau0, shift)
+        if (l + shift >= -ngwv .and. l + shift <= ngwv) then
+          tau0 = mfcc(hd_idx, iuh, l + shift)
+        else
+          tau0 = 0.0_kind_phys
         end if
 
         ! Adjust magnitude.
-        tau0 = tau0*q0(i)*q0(i)/AL
+        tau0 = tau0*q0*q0/AL
 
         ! Adjust for critical level filtering.
-        tau0(Umini(i):Umaxi(i)) = 0.0_kind_phys
+        if (l >= Umini .and. l <= Umaxi) tau0 = 0.0_kind_phys
 
-        tau(i, :, topi(i) + 1) = tau0
+        tau(icol, l, topi + 1) = tau0
+      end do
 
-      end if ! heating depth above min and not at the pole
-
-    end do
-
-    !-----------------------------------------------------------------------
-    ! End loop over all columns.
-    !-----------------------------------------------------------------------
+    end if ! heating depth above min and not at the pole
 
     ! Output the source level.
-    src_level = topi
-    tend_level = topi
+    src_level(icol) = topi
+    tend_level(icol) = topi
 
     ! Set phase speeds; just use reference speeds.
-    c = spread(band_mid%cref, 1, ncol)
+    do l = -ngwv, ngwv
+      c(icol, l) = cref(l)
+    end do
 
-  end subroutine gw_beres_src
+  end subroutine gw_beres_src_column
 
 end module gravity_wave_drag_convection

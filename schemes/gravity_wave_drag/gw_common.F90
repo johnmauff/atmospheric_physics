@@ -20,6 +20,7 @@ module gw_common
   public :: calc_taucd, momentum_flux, momentum_fixer
   public :: energy_change, energy_fixer
   public :: gw_drag_prof_column, energy_change_column
+  public :: calc_taucd_column, momentum_fixer_column, energy_fixer_column
   public :: coriolis_speed, adjust_inertial
   public :: find_bin
 
@@ -1077,6 +1078,143 @@ contains
     end do
 
   end subroutine energy_fixer
+
+!==========================================================================
+
+  ! Reynolds stress for waves propagating in each cardinal direction, for
+  ! column icol: calc_taucd per column (levels ktop to tend_level+1, the
+  ! sums over phase speeds in the same order). Arrays are passed whole,
+  ! (ncol, ...); only column icol is read or written.
+  subroutine calc_taucd_column(icol, ngwv, tend_level, tau, c, xv, yv, ubi, taucd)
+    !$acc routine seq
+    ! Column index and gravity wave wavenumber dimension.
+    integer, intent(in) :: icol, ngwv
+    ! Lowest level where wind tendencies are calculated.
+    integer, intent(in) :: tend_level(:)
+    ! Wave Reynolds stress.
+    real(kind_phys), intent(in) :: tau(:, -ngwv:, :)
+    ! Wave phase speeds for each column.
+    real(kind_phys), intent(in) :: c(:, -ngwv:)
+    ! Unit vectors of source wind (zonal and meridional components).
+    real(kind_phys), intent(in) :: xv(:), yv(:)
+    ! Projection of wind at interfaces.
+    real(kind_phys), intent(in) :: ubi(:, :)
+    ! Reynolds stress in each cardinal direction (ncol, pver+1, 4).
+    real(kind_phys), intent(inout) :: taucd(:, :, :)
+
+    ! Level and wavenumber indices.
+    integer :: k, l, d
+    ! ubi at tend_level.
+    real(kind_phys) :: ubi_tend
+    ! Signed wave Reynolds stress.
+    real(kind_phys) :: tausg
+    ! Reynolds stress for waves propagating behind and forward of the wind.
+    real(kind_phys) :: taub, tauf
+
+    do d = 1, 4
+      do k = 1, size(taucd, 2)
+        taucd(icol, k, d) = 0._kind_phys
+      end do
+    end do
+
+    ubi_tend = ubi(icol, tend_level(icol) + 1)
+
+    do k = ktop, tend_level(icol) + 1
+      taub = 0._kind_phys
+      tauf = 0._kind_phys
+      do l = -ngwv, ngwv
+        tausg = sign(tau(icol, l, k), c(icol, l) - ubi(icol, k))
+        if (c(icol, l) < ubi_tend) then
+          taub = taub + tausg
+        else
+          tauf = tauf + tausg
+        end if
+      end do
+
+      if (xv(icol) > 0._kind_phys) then
+        taucd(icol, k, east) = tauf*xv(icol)
+        taucd(icol, k, west) = taub*xv(icol)
+      else
+        taucd(icol, k, east) = taub*xv(icol)
+        taucd(icol, k, west) = tauf*xv(icol)
+      end if
+
+      if (yv(icol) > 0._kind_phys) then
+        taucd(icol, k, north) = tauf*yv(icol)
+        taucd(icol, k, south) = taub*yv(icol)
+      else
+        taucd(icol, k, north) = taub*yv(icol)
+        taucd(icol, k, south) = tauf*yv(icol)
+      end if
+    end do
+
+  end subroutine calc_taucd_column
+
+  ! Subtracts a change in momentum in the gravity wave levels from wind
+  ! tendencies in lower levels, for column icol: momentum_fixer per column,
+  ! with the interface pressures pint (Coords1D's ifc).
+  subroutine momentum_fixer_column(icol, nlev, tend_level, pint, um_flux, vm_flux, utgw, vtgw)
+    !$acc routine seq
+    ! Column index and number of levels.
+    integer, intent(in) :: icol, nlev
+    ! Bottom stress level.
+    integer, intent(in) :: tend_level(:)
+    ! Interface pressures.
+    real(kind_phys), intent(in) :: pint(:, :)
+    ! Components of momentum change sourced from the bottom.
+    real(kind_phys), intent(in) :: um_flux, vm_flux
+    ! Wind tendencies.
+    real(kind_phys), intent(inout) :: utgw(:, :), vtgw(:, :)
+
+    integer :: k
+    ! Reciprocal of total mass.
+    real(kind_phys) :: rdm
+    ! Average changes in velocity from momentum change being spread over
+    ! total mass.
+    real(kind_phys) :: du, dv
+
+    ! Total mass from ground to source level: rho*dz = dp/gravit
+    rdm = gravit/(pint(icol, nlev + 1) - pint(icol, tend_level(icol) + 1))
+
+    ! Average velocity changes.
+    du = -um_flux*rdm
+    dv = -vm_flux*rdm
+
+    do k = tend_level(icol) + 1, nlev
+      utgw(icol, k) = utgw(icol, k) + du
+      vtgw(icol, k) = vtgw(icol, k) + dv
+    end do
+
+  end subroutine momentum_fixer_column
+
+  ! Subtract change in energy from the heating tendency in the levels below
+  ! the gravity wave region, for column icol: energy_fixer per column, with
+  ! the interface pressures pint (Coords1D's ifc).
+  subroutine energy_fixer_column(icol, nlev, tend_level, pint, de, ttgw)
+    !$acc routine seq
+    ! Column index and number of levels.
+    integer, intent(in) :: icol, nlev
+    ! Bottom stress level.
+    integer, intent(in) :: tend_level(:)
+    ! Interface pressures.
+    real(kind_phys), intent(in) :: pint(:, :)
+    ! Change in energy.
+    real(kind_phys), intent(in) :: de
+    ! Heating tendency.
+    real(kind_phys), intent(inout) :: ttgw(:, :)
+
+    integer :: k
+    ! Energy change to apply divided by all the mass it is spread across.
+    real(kind_phys) :: de_dm
+
+    de_dm = -de*gravit/(pint(icol, nlev + 1) - pint(icol, tend_level(icol) + 1))
+
+    ! Subtract net gain/loss of total energy below tend_level.
+    do k = tend_level(icol) + 1, nlev
+      ttgw(icol, k) = ttgw(icol, k) + de_dm
+    end do
+
+  end subroutine energy_fixer_column
 
 !==========================================================================
 
