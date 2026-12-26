@@ -21,6 +21,8 @@
 [ccpp-arg-table]
   name  = gravity_wave_drag_ridge_beta_diagnostics_run
   type  = scheme
+  # memory_space = device below: arguments passed unchanged to history_out_field,
+  # which accumulates device data on the device (gpu-history-accumulate)
 [ pverp ]
   standard_name = vertical_interface_dimension
   units = count
@@ -33,30 +35,35 @@
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ v ]
   standard_name = northward_wind
   units = m s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ t ]
   standard_name = air_temperature
   units = K
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ zi ]
   standard_name = geopotential_height_wrt_surface_at_interface
   units = m
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_interface_dimension)
   intent = in
+  memory_space = device
 [ zm ]
   standard_name = geopotential_height_wrt_surface
   units = m
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ taurx ]
   standard_name = eastward_stress_at_interfaces_due_to_beta_ridge_gravity_wave_drag
   units = N m-2
@@ -75,30 +82,35 @@
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_interface_dimension)
   intent = in
+  memory_space = device
 [ tauardgy ]
   standard_name = northward_stress_at_interfaces_due_to_beta_ridge_gravity_wave_drag_before_residual
   units = N m-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_interface_dimension)
   intent = in
+  memory_space = device
 [ utgw ]
   standard_name = tendency_of_eastward_wind_due_to_beta_ridge_gravity_wave_drag
   units = m s-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ vtgw ]
   standard_name = tendency_of_northward_wind_due_to_beta_ridge_gravity_wave_drag
   units = m s-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ ttgw ]
   standard_name = tendency_of_air_temperature_due_to_beta_ridge_gravity_wave_drag
   units = K s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ errmsg ]
   standard_name = ccpp_error_message
   units = none

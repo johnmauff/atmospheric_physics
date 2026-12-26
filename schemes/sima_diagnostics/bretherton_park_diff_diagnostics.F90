@@ -229,12 +229,32 @@ contains
       ! Note that ncvmax is up to pver, so the maximum this temp array
       ! is up to pver (not pverp).
       real(kind_phys) :: tmp_lev(ncol, pver)
+      integer         :: i, k
 
       errmsg = ''
       errflg = 0
 
+      ! Runs on the device: history_out_field accumulates device data in
+      ! place (gpu-history-accumulate). turbtype as real and the ncvmax < pver
+      ! copies go through device work arrays, same values as before. The outer
+      ! region makes the inputs present for any cap (it copies only when the
+      ! caller keeps them on the host); the present region inside tells the
+      ! cap generator they are device data.
+      !$acc data copyin(turbtype, kbase_o, ktop_o, kbase_mg, ktop_mg, kbase_f, ktop_f, wet, web, jtbu, &
+      !$acc             jbbu, evhc, jt2slv, n2ht, n2hb, lwp, opt_depth, radinvfrac, radf, wstar, &
+      !$acc             wstar3fact, ebrk, wbrk, lbrk, ricl, ghcl, shcl, smcl, wsed)
+      !$acc data present(turbtype, kbase_o, ktop_o, kbase_mg, ktop_mg, kbase_f, ktop_f, wet, web, jtbu, &
+      !$acc              jbbu, evhc, jt2slv, n2ht, n2hb, lwp, opt_depth, radinvfrac, radf, wstar, &
+      !$acc              wstar3fact, ebrk, wbrk, lbrk, ricl, ghcl, shcl, smcl, wsed) &
+      !$acc      create(turbtype_real, tmp_lev)
+
       ! Convert turbtype from integer to real for output
-      turbtype_real = real(turbtype, kind_phys)
+      !$acc parallel loop async collapse(2)
+      do k = 1, pverp
+         do i = 1, ncol
+            turbtype_real(i,k) = real(turbtype(i,k), kind_phys)
+         end do
+      end do
 
       ! Surface/horizontal-only fields
       call history_out_field('WGUSTD', wpert)
@@ -286,116 +306,314 @@ contains
       !
       ! The following code is overbuilt for when ncvmax < pver
       if (ncvmax < pver) then
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = kbase_o(:, :ncvmax)
+         ! levels 1..ncvmax from the CL array, zero above
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = kbase_o(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_kbase_o', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = ktop_o(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = ktop_o(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_ktop_o', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = kbase_mg(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = kbase_mg(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_kbase_mg', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = ktop_mg(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = ktop_mg(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_ktop_mg', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = kbase_f(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = kbase_f(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_kbase_f', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = ktop_f(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = ktop_f(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_ktop_f', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = wet(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = wet(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_wet', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = web(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = web(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_web', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = jtbu(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = jtbu(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_jtbu', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = jbbu(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = jbbu(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_jbbu', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = evhc(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = evhc(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_evhc', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = jt2slv(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = jt2slv(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_jt2slv', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = n2ht(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = n2ht(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_n2ht', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = n2hb(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = n2hb(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_n2hb', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = lwp(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = lwp(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_lwp', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = opt_depth(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = opt_depth(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_optdepth', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = radinvfrac(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = radinvfrac(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_radfrac', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = radf(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = radf(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_radf', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = wstar(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = wstar(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_wstar', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = wstar3fact(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = wstar3fact(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_wstar3fact', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = ebrk(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = ebrk(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_ebrk', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = wbrk(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = wbrk(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_wbrk', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = lbrk(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = lbrk(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_lbrk', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = ricl(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = ricl(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_ricl', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = ghcl(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = ghcl(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_ghcl', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = shcl(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = shcl(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_shcl', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = smcl(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = smcl(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_smcl', tmp_lev)
-
-         tmp_lev = 0.0_kind_phys
-         tmp_lev(:, :ncvmax) = wsed(:, :ncvmax)
+         !$acc parallel loop async collapse(2)
+         do k = 1, pver
+            do i = 1, ncol
+               if (k <= ncvmax) then
+                  tmp_lev(i,k) = wsed(i,k)
+               else
+                  tmp_lev(i,k) = 0.0_kind_phys
+               end if
+            end do
+         end do
          call history_out_field('UW_wsed', tmp_lev)
       else
          ! If ncvmax is pver, we do not need additional copying.
@@ -428,6 +646,10 @@ contains
          call history_out_field('UW_smcl', smcl)
          call history_out_field('UW_wsed', wsed)
       end if
+      ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+      !$acc wait
+      !$acc end data
+      !$acc end data
 
    end subroutine bretherton_park_diff_diagnostics_run
 

@@ -21,18 +21,22 @@
 [ccpp-arg-table]
   name  = gravity_wave_drag_moving_mountain_diagnostics_run
   type  = scheme
+  # memory_space = device below: arguments passed unchanged to history_out_field,
+  # which accumulates device data on the device (gpu-history-accumulate)
 [ u ]
   standard_name = eastward_wind
   units = m s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ v ]
   standard_name = northward_wind
   units = m s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ src_level ]
   standard_name = vertical_index_of_gravity_wave_source_level
   units = index
@@ -51,42 +55,49 @@
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ ubi ]
   standard_name = wind_speed_along_gravity_wave_source_direction_at_interfaces
   units = m s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_interface_dimension)
   intent = in
+  memory_space = device
 [ ubm ]
   standard_name = wind_speed_along_gravity_wave_source_direction
   units = m s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ tau0 ]
   standard_name = total_stress_at_interface_from_reference_wavenumber_due_to_moving_mountain_gravity_wave_drag
   units = N m-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_interface_dimension)
   intent = in
+  memory_space = device
 [ gwut0 ]
   standard_name = wind_tendency_in_source_direction_due_to_moving_mountain_gravity_wave_drag
   units = m s-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ utgw ]
   standard_name = tendency_of_eastward_wind_due_to_moving_mountain_gravity_wave_drag
   units = m s-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ vtgw ]
   standard_name = tendency_of_northward_wind_due_to_moving_mountain_gravity_wave_drag
   units = m s-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ hdepth ]
   standard_name = convective_heating_depth_for_moving_mountain_gravity_wave_drag
   units = m
@@ -99,96 +110,112 @@
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ ttend_clubb ]
   standard_name = tendency_of_air_temperature_due_to_clubb
   units = K s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ upwp_clubb ]
   standard_name = upwp_clubb_gw_tbd
   units = m2 s-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_interface_dimension)
   intent = in
+  memory_space = device
 [ vpwp_clubb ]
   standard_name = vpwp_clubb_gw_tbd
   units = m2 s-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_interface_dimension)
   intent = in
+  memory_space = device
 [ vorticity ]
   standard_name = relative_vorticity
   units = s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ tilt ]
   standard_name = vortex_tilting_magnitude_for_moving_mountain_gravity_wave_drag
   units = s-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ usteer ]
   standard_name = eastward_wind_at_steering_level_due_to_moving_mountain_gravity_wave_drag
   units = m s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ vsteer ]
   standard_name = northward_wind_at_steering_level_due_to_moving_mountain_gravity_wave_drag
   units = m s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ CS ]
   standard_name = gravity_wave_phase_speed_in_source_direction_due_to_moving_mountain_gravity_wave_drag
   units = m s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ xpwp_src ]
   standard_name = momentum_flux_source_for_moving_mountain_gravity_wave_drag
   units = Pa
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ p_steer ]
   standard_name = air_pressure_at_steering_level_due_to_moving_mountain_gravity_wave_drag
   units = Pa
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ p_launch ]
   standard_name = air_pressure_at_launch_level_due_to_moving_mountain_gravity_wave_drag
   units = Pa
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ taucd_west ]
   standard_name = westward_reynolds_stress_due_to_moving_mountain_gravity_wave_drag
   units = N m-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_interface_dimension)
   intent = in
+  memory_space = device
 [ taucd_east ]
   standard_name = eastward_reynolds_stress_due_to_moving_mountain_gravity_wave_drag
   units = N m-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_interface_dimension)
   intent = in
+  memory_space = device
 [ taucd_south ]
   standard_name = southward_reynolds_stress_due_to_moving_mountain_gravity_wave_drag
   units = N m-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_interface_dimension)
   intent = in
+  memory_space = device
 [ taucd_north ]
   standard_name = northward_reynolds_stress_due_to_moving_mountain_gravity_wave_drag
   units = N m-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_interface_dimension)
   intent = in
+  memory_space = device
 [ errmsg ]
   standard_name = ccpp_error_message
   units = none

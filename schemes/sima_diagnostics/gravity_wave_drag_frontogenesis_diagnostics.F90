@@ -90,9 +90,21 @@ contains
     character(len=512), intent(out) :: errmsg
     integer,            intent(out) :: errflg
 
+    real(kind_phys) :: ftem(size(dttdf,1), size(dttdf,2))             ! tendency in K s-1
+    real(kind_phys) :: taunet(size(taucd_east,1), size(taucd_east,2)) ! net zonal stress [N m-2]
+    integer :: i, k
+
     errmsg = ''
     errflg = 0
 
+    ! Runs on the device: history_out_field accumulates device data in
+    ! place (gpu-history-accumulate). Computed fields go through device work
+    ! arrays, same arithmetic as before. The outer region makes the inputs
+    ! present for any cap (it copies only when the caller keeps them on the
+    ! host); the present region inside tells the cap generator they are
+    ! device data.
+    !$acc data copyin(dttdf, dttke, taucd_east, taucd_west)
+    !$acc data present(dttdf, dttke, taucd_east, taucd_west) create(ftem, taunet)
     ! Output frontogenesis function and angle.
     call history_out_field('FRONTGF', frontgf)
     call history_out_field('FRONTGFA', frontga)
@@ -107,8 +119,20 @@ contains
     ! Output temperature tendencies (convert from J/kg/s to K/s)
     ! Note: this uses cpair instead of cpairv.
     ! Also see atmospheric_physics issue #320.
-    call history_out_field('TTGWSDF', dttdf / cpair)
-    call history_out_field('TTGWSKE', dttke / cpair)
+    !$acc parallel loop async collapse(2)
+    do k = 1, size(ftem,2)
+      do i = 1, size(ftem,1)
+        ftem(i,k) = dttdf(i,k) / cpair
+      end do
+    end do
+    call history_out_field('TTGWSDF', ftem)
+    !$acc parallel loop async collapse(2)
+    do k = 1, size(ftem,2)
+      do i = 1, size(ftem,1)
+        ftem(i,k) = dttke(i,k) / cpair
+      end do
+    end do
+    call history_out_field('TTGWSKE', ftem)
 
     ! Output wind and temperature tendencies
     call history_out_field('UTGWSPEC', utgw)
@@ -120,7 +144,17 @@ contains
     call history_out_field('TAUW', taucd_west)
     call history_out_field('TAUN', taucd_north)
     call history_out_field('TAUS', taucd_south)
-    call history_out_field('TAUNET', taucd_east + taucd_west)
+    !$acc parallel loop async collapse(2)
+    do k = 1, size(taunet,2)
+      do i = 1, size(taunet,1)
+        taunet(i,k) = taucd_east(i,k) + taucd_west(i,k)
+      end do
+    end do
+    call history_out_field('TAUNET', taunet)
+    ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+    !$acc wait
+    !$acc end data
+    !$acc end data
 
   end subroutine gravity_wave_drag_frontogenesis_diagnostics_run
 

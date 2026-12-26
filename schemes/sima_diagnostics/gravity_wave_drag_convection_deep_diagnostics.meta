@@ -21,6 +21,8 @@
 [ccpp-arg-table]
   name  = gravity_wave_drag_convection_deep_diagnostics_run
   type  = scheme
+  # memory_space = device below: arguments passed unchanged to history_out_field,
+  # which accumulates device data on the device (gpu-history-accumulate)
 [ cpair ]
   standard_name = specific_heat_of_dry_air_at_constant_pressure
   units = J kg-1 K-1
@@ -45,48 +47,56 @@
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ vtgw ]
   standard_name = tendency_of_northward_wind_due_to_deep_convective_gravity_wave_drag
   units = m s-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ ttgw ]
   standard_name = tendency_of_air_temperature_due_to_deep_convective_gravity_wave_drag
   units = K s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ taucd_east ]
   standard_name = eastward_reynolds_stress_due_to_deep_convective_gravity_wave_drag
   units = N m-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_interface_dimension)
   intent = in
+  memory_space = device
 [ taucd_west ]
   standard_name = westward_reynolds_stress_due_to_deep_convective_gravity_wave_drag
   units = N m-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_interface_dimension)
   intent = in
+  memory_space = device
 [ taucd_north ]
   standard_name = northward_reynolds_stress_due_to_deep_convective_gravity_wave_drag
   units = N m-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_interface_dimension)
   intent = in
+  memory_space = device
 [ taucd_south ]
   standard_name = southward_reynolds_stress_due_to_deep_convective_gravity_wave_drag
   units = N m-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_interface_dimension)
   intent = in
+  memory_space = device
 [ ttend_dp ]
   standard_name = tendency_of_air_temperature_due_to_deep_convection
   units = K s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ hdepth ]
   standard_name = convective_heating_depth_for_deep_convective_gravity_wave_drag
   units = m
@@ -99,6 +109,7 @@
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ errmsg ]
   standard_name = ccpp_error_message
   units = none

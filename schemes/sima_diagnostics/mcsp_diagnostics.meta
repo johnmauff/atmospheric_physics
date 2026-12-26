@@ -21,54 +21,64 @@
 [ccpp-arg-table]
   name  = mcsp_diagnostics_run
   type  = scheme
+  # memory_space = device below: arguments passed unchanged to history_out_field,
+  # which accumulates device data on the device (gpu-history-accumulate)
 [ mcsp_dt_out ]
   standard_name = tendency_of_air_temperature_due_to_mesoscale_coherent_structure_parameterization
   units = K s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ mcsp_dq_out ]
   standard_name = tendency_of_water_vapor_mixing_ratio_wrt_moist_air_and_condensed_water_due_to_mesoscale_coherent_structure_parameterization
   units = kg kg-1 s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ mcsp_du_out ]
   standard_name = tendency_of_eastward_wind_due_to_mesoscale_coherent_structure_parameterization
   units = m s-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ mcsp_dv_out ]
   standard_name = tendency_of_northward_wind_due_to_mesoscale_coherent_structure_parameterization
   units = m s-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ mcsp_dt_max ]
   standard_name = amplitude_of_tendency_of_air_temperature_due_to_mesoscale_coherent_structure_parameterization
   units = K s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ mcsp_freq ]
   standard_name = is_mesoscale_coherent_structure_parameterization_activated
   units = 1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ mcsp_shear ]
   standard_name = eastward_wind_difference_between_storm_level_and_surface_adjacent_layer_for_mesoscale_coherent_structure_parameterization
   units = m s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ conv_depth ]
   standard_name = pressure_thickness_from_surface_to_deep_convective_cloud_top
   units = Pa
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ errmsg ]
   standard_name = ccpp_error_message
   units = none

@@ -115,13 +115,34 @@ contains
     character(len=512), intent(out) :: errmsg
     integer,            intent(out) :: errflg
 
+    real(kind_phys) :: src_level_r(size(src_level))   ! source level as real
+    real(kind_phys) :: tend_level_r(size(tend_level)) ! tendency level as real
+    real(kind_phys) :: hdepth_km(size(hdepth))        ! heating depth [km]
+    integer :: i
+
     errmsg = ''
     errflg = 0
 
+    ! Runs on the device: history_out_field accumulates device data in
+    ! place (gpu-history-accumulate). Computed fields go through device work
+    ! arrays, same arithmetic as before. The outer region makes the inputs
+    ! present for any cap (it copies only when the caller keeps them on the
+    ! host); the present region inside tells the cap generator they are
+    ! device data.
+    !$acc data copyin(src_level, tend_level, hdepth)
+    !$acc data present(src_level, tend_level, hdepth) create(src_level_r, tend_level_r, hdepth_km)
     call history_out_field('U_MOVMTN_IN', u)
     call history_out_field('V_MOVMTN_IN', v)
-    call history_out_field('SRC_LEVEL_MOVMTN', real(src_level, kind_phys))
-    call history_out_field('TND_LEVEL_MOVMTN', real(tend_level, kind_phys))
+    !$acc parallel loop async
+    do i = 1, size(src_level_r)
+      src_level_r(i) = real(src_level(i), kind_phys)
+    end do
+    call history_out_field('SRC_LEVEL_MOVMTN', src_level_r)
+    !$acc parallel loop async
+    do i = 1, size(tend_level_r)
+      tend_level_r(i) = real(tend_level(i), kind_phys)
+    end do
+    call history_out_field('TND_LEVEL_MOVMTN', tend_level_r)
     call history_out_field('STEER_LEVEL_MOVMTN', steer_level)
     call history_out_field('UBI_MOVMTN', ubi)
     call history_out_field('UBM_MOVMTN', ubm)
@@ -129,7 +150,11 @@ contains
     call history_out_field('GWUT_MOVMTN', gwut0)
     call history_out_field('UTGW_MOVMTN', utgw)
     call history_out_field('VTGW_MOVMTN', vtgw)
-    call history_out_field('HDEPTH_MOVMTN', hdepth / 1000.0_kind_phys)
+    !$acc parallel loop async
+    do i = 1, size(hdepth_km)
+      hdepth_km(i) = hdepth(i) / 1000.0_kind_phys
+    end do
+    call history_out_field('HDEPTH_MOVMTN', hdepth_km)
     call history_out_field('NETDT_MOVMTN', ttend_dp)
     call history_out_field('TTEND_CLUBB', ttend_clubb)
     call history_out_field('UPWP_CLUBB_GW', upwp_clubb)
@@ -146,6 +171,10 @@ contains
     call history_out_field('MMTAUW', taucd_west)
     call history_out_field('MMTAUS', taucd_south)
     call history_out_field('MMTAUN', taucd_north)
+    ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+    !$acc wait
+    !$acc end data
+    !$acc end data
 
   end subroutine gravity_wave_drag_moving_mountain_diagnostics_run
 end module gravity_wave_drag_moving_mountain_diagnostics

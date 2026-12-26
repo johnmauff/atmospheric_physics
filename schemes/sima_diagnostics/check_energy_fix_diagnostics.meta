@@ -21,30 +21,36 @@
 [ccpp-arg-table]
   name  = check_energy_fix_diagnostics_run
   type  = scheme
+  # memory_space = device below: arguments passed unchanged to history_out_field,
+  # which accumulates device data on the device (gpu-history-accumulate)
 [ te_ini_dyn ]
   standard_name = vertically_integrated_total_energy_using_dycore_energy_formula_at_start_of_physics_timestep
   units = J m-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ te_cur_dyn ]
   standard_name = vertically_integrated_total_energy_using_dycore_energy_formula
   units = J m-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ teout ]
   standard_name = vertically_integrated_total_energy_using_dycore_energy_formula_at_end_of_physics_timestep
   units = J m-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ eshflx ]
   standard_name = net_sensible_heat_flux_through_top_and_bottom_of_atmosphere_column
   units = W m-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ errmsg ]
   standard_name = ccpp_error_message
   units = none

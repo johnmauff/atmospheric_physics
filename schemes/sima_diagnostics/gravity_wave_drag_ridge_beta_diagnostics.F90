@@ -80,9 +80,21 @@ contains
     character(len=512), intent(out) :: errmsg
     integer,            intent(out) :: errflg
 
+    real(kind_phys) :: taux_sfc(size(taurx,1))   ! zonal stress at interface pverp [N m-2]
+    real(kind_phys) :: tauy_sfc(size(taury,1))   ! meridional stress at interface pverp [N m-2]
+    integer :: i
+
     errmsg = ''
     errflg = 0
 
+    ! Runs on the device: history_out_field accumulates device data in
+    ! place (gpu-history-accumulate). Computed fields go through device work
+    ! arrays, same arithmetic as before. The outer region makes the inputs
+    ! present for any cap (it copies only when the caller keeps them on the
+    ! host); the present region inside tells the cap generator they are
+    ! device data.
+    !$acc data copyin(taurx, taury)
+    !$acc data present(taurx, taury) create(taux_sfc, tauy_sfc)
     ! Output state before gravity wave drag parameterization.
     call history_out_field('UEGW', u)
     call history_out_field('VEGW', v)
@@ -100,8 +112,20 @@ contains
     call history_out_field('TTGWORO', ttgw)
 
     ! Output surface stress (bottom level)
-    call history_out_field('TAUGWX', taurx(:,pverp))
-    call history_out_field('TAUGWY', taury(:,pverp))
+    !$acc parallel loop async
+    do i = 1, size(taux_sfc)
+      taux_sfc(i) = taurx(i,pverp)
+    end do
+    call history_out_field('TAUGWX', taux_sfc)
+    !$acc parallel loop async
+    do i = 1, size(tauy_sfc)
+      tauy_sfc(i) = taury(i,pverp)
+    end do
+    call history_out_field('TAUGWY', tauy_sfc)
+    ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+    !$acc wait
+    !$acc end data
+    !$acc end data
 
   end subroutine gravity_wave_drag_ridge_beta_diagnostics_run
 

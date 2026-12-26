@@ -21,24 +21,29 @@
 [ccpp-arg-table]
   name  = beljaars_drag_diagnostics_run
   type  = scheme
+  # memory_space = device below: arguments passed unchanged to history_out_field,
+  # which accumulates device data on the device (gpu-history-accumulate)
 [ drag ]
   standard_name = turbulent_orographic_form_drag_coefficent
   units = s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ taux ]
   standard_name = eastward_beljaars_surface_stress_tbd
   units = N m-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ tauy ]
   standard_name = northward_beljaars_surface_stress_tbd
   units = N m-2
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = in
+  memory_space = device
 [ errmsg ]
   standard_name = ccpp_error_message
   units = none

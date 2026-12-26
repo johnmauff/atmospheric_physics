@@ -73,14 +73,39 @@ contains
     character(len=512), intent(out) :: errmsg
     integer,            intent(out) :: errflg
 
+    real(kind_phys) :: ftem(size(dttdf,1), size(dttdf,2))             ! tendency in K s-1
+    real(kind_phys) :: taunet(size(taucd_east,1), size(taucd_east,2)) ! net zonal stress [N m-2]
+    real(kind_phys) :: hdepth_km(size(hdepth))                        ! heating depth [km]
+    integer :: i, k
+
     errmsg = ''
     errflg = 0
 
+    ! Runs on the device: history_out_field accumulates device data in
+    ! place (gpu-history-accumulate). Computed fields go through device work
+    ! arrays, same arithmetic as before. The outer region makes the inputs
+    ! present for any cap (it copies only when the caller keeps them on the
+    ! host); the present region inside tells the cap generator they are
+    ! device data.
+    !$acc data copyin(dttdf, dttke, taucd_east, taucd_west, hdepth)
+    !$acc data present(dttdf, dttke, taucd_east, taucd_west, hdepth) create(ftem, taunet, hdepth_km)
     ! Output temperature tendencies (convert from J/kg/s to K/s)
     ! Note: this uses cpair instead of cpairv.
     ! Also see atmospheric_physics issue #320.
-    call history_out_field('BTTGWSDF', dttdf / cpair)
-    call history_out_field('BTTGWSKE', dttke / cpair)
+    !$acc parallel loop async collapse(2)
+    do k = 1, size(ftem,2)
+      do i = 1, size(ftem,1)
+        ftem(i,k) = dttdf(i,k) / cpair
+      end do
+    end do
+    call history_out_field('BTTGWSDF', ftem)
+    !$acc parallel loop async collapse(2)
+    do k = 1, size(ftem,2)
+      do i = 1, size(ftem,1)
+        ftem(i,k) = dttke(i,k) / cpair
+      end do
+    end do
+    call history_out_field('BTTGWSKE', ftem)
 
     call history_out_field('BUTGWSPEC', utgw)
     call history_out_field('BVTGWSPEC', vtgw)
@@ -90,13 +115,27 @@ contains
     call history_out_field('BTAUW', taucd_west)
     call history_out_field('BTAUN', taucd_north)
     call history_out_field('BTAUS', taucd_south)
-    call history_out_field('BTAUNET', taucd_east + taucd_west)
+    !$acc parallel loop async collapse(2)
+    do k = 1, size(taunet,2)
+      do i = 1, size(taunet,1)
+        taunet(i,k) = taucd_east(i,k) + taucd_west(i,k)
+      end do
+    end do
+    call history_out_field('BTAUNET', taunet)
 
     call history_out_field('NETDT', ttend_dp)
 
     ! Output heating diagnostics (convert depth to km)
-    call history_out_field('HDEPTH', hdepth / 1000.0_kind_phys)
+    !$acc parallel loop async
+    do i = 1, size(hdepth_km)
+      hdepth_km(i) = hdepth(i) / 1000.0_kind_phys
+    end do
+    call history_out_field('HDEPTH', hdepth_km)
     call history_out_field('MAXQ0', maxq0)
+    ! OpenACC: kernels on the async queue; history_out_field's accumulate follows them on it
+    !$acc wait
+    !$acc end data
+    !$acc end data
 
   end subroutine gravity_wave_drag_convection_deep_diagnostics_run
 
