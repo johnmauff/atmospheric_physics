@@ -29,12 +29,16 @@ contains
     errmsg = ''
     errflg = 0
 
+    ! GPU: the data clauses copy only what is not already on the device.
+    !$acc data copyin(tend_s, qtend) copyout(ttend_dp_core, qtend_dp_core)
+    !$acc parallel loop gang vector collapse(2) default(present)
     do k = 1, pver
        do i = 1, ncol
           ttend_dp_core(i,k) = tend_s(i,k) / cpair
           qtend_dp_core(i,k) = qtend(i,k)
        end do
     end do
+    !$acc end data
 
   end subroutine save_core_tend_from_convect_deep_run
 

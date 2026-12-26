@@ -28,16 +28,26 @@ contains
     character(len=*),   intent(out) :: errmsg
     integer,            intent(out) :: errflg
 
-    real(kind_phys) :: sate(ncol, pver)  ! saturation vapor pressure [Pa]
-    real(kind_phys) :: satq(ncol, pver)  ! saturation specific humidity [kg kg-1]
+    real(kind_phys) :: sate  ! saturation vapor pressure [Pa]
+    real(kind_phys) :: satq  ! saturation specific humidity [kg kg-1]
+    integer         :: i, k
 
     errmsg = ''
     errflg = 0
 
     ! calculate relative humidity for table lookup into rh grid
-    call qsat(t, pmid, sate, satq, ncol, pver)
-    relh = qv / satq
-    relh = max(1.e-20_kind_phys, relh)
+    ! GPU: one kernel; qsat per point (qsat_line, the same arithmetic as
+    ! the former whole-array qsat call). The data clauses copy only what is
+    ! not already on the device.
+    !$acc data copyin(t, pmid, qv) copyout(relh)
+    !$acc parallel loop gang vector collapse(2) default(present) private(sate, satq)
+    do k = 1, pver
+       do i = 1, ncol
+          call qsat(t(i,k), pmid(i,k), sate, satq)
+          relh(i,k) = max(1.e-20_kind_phys, qv(i,k) / satq)
+       end do
+    end do
+    !$acc end data
 
   end subroutine compute_relative_humidity_run
 
