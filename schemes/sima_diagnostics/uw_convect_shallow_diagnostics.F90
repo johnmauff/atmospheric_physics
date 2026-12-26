@@ -315,12 +315,31 @@ contains
       character(len=*),   intent(out) :: errmsg
       integer,            intent(out) :: errflg
 
+      ! Local variables
+      real(kind_phys) :: qtflx_cu(size(cmflq,1), size(cmflq,2)) ! total water flux [kg m-2 s-1]
+      integer :: i, k
+
       errmsg = ''
       errflg = 0
 
+      ! Runs on the device: history_out_field accumulates device data in
+      ! place (gpu-history-accumulate). The other fields are passed unchanged
+      ! (memory_space = device in the .meta). The outer region makes cmflq
+      ! present for any cap (it copies only when the caller keeps it on the
+      ! host); the present region inside tells the cap generator it is device
+      ! data.
+      !$acc data copyin(cmflq)
+      !$acc data present(cmflq) create(qtflx_cu)
+
       ! --- Fluxes at interfaces ---
       ! qtflx_Cu: CAM divides cmflq (W m-2) by latvap to get kg m-2 s-1
-      call history_out_field('qtflx_Cu',      cmflq / latvap)
+      !$acc parallel loop async collapse(2)
+      do k = 1, size(qtflx_cu,2)
+        do i = 1, size(qtflx_cu,1)
+          qtflx_cu(i,k) = cmflq(i,k) / latvap
+        end do
+      end do
+      call history_out_field('qtflx_Cu',      qtflx_cu)
       call history_out_field('slflx_Cu',      cmfsl)
       call history_out_field('uflx_Cu',       uflx_diag)
       call history_out_field('vflx_Cu',       vflx_diag)
@@ -432,6 +451,11 @@ contains
       call history_out_field('limit_cbmf_Cu',    limit_cbmf_diag)
       call history_out_field('limit_rei_Cu',     limit_rei_diag)
       call history_out_field('ind_delcin_Cu',    ind_delcin_diag)
+
+      ! OpenACC: kernel on the async queue; history_out_field's accumulate follows it on it
+      !$acc wait
+      !$acc end data
+      !$acc end data
 
    end subroutine uw_convect_shallow_diagnostics_run
 
