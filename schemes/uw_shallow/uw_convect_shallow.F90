@@ -29,6 +29,13 @@ module uw_convect_shallow
   ! Tuning parameters set via namelist
   real(kind_phys) :: rpen  = unset_kind_phys  ! For penetrative entrainment efficiency
 
+  ! CPU/GPU bit-for-bit: chained divisions in compute_uwshcu and its helpers
+  ! are written in the order the optimized nvhpc host build evaluates them
+  ! (a/b/c as a/(b*c), checked with objdump); device code keeps source order.
+
+  ! Module constants used in device code (set in uw_convect_shallow_init).
+  !$acc declare create(xlv, xlf, xls, cp, zvir, r, g, ep2, p00, rovcp, rpen)
+
 contains
 
 !> \section arg_table_uw_convect_shallow_init Argument Table
@@ -71,6 +78,7 @@ contains
     ep2 = mwh2o_in / mwdry_in
     p00 = 1.e5_kind_phys
     rovcp = r/cp
+    !$acc update device(xlv, xlf, xls, cp, zvir, r, g, ep2, p00, rovcp, rpen)
 
     if (rpen == unset_kind_phys) then
       errflg = 1
@@ -360,36 +368,76 @@ contains
     errmsg = ''
     errflg = 0
 
+    ! GPU: all work on the device. The arguments are present-or-copied here;
+    ! the bottom-to-top working copies exist only on the device.
+    !$acc data copyin(qmin, pint, zi, pmid, zm, pdel, pdeldry, u, v, qv0, ql0, qi0, t, s, tr0, &
+    !$acc     tke, pblh) &
+    !$acc   copy(cush) &
+    !$acc   copyout(cmfmc_sh, cmfsl, cmflq, flxprc_sh, flxsnw_sh, sten, uten, vten, trten, &
+    !$acc     cmfdqr, qrten, qsten, precip_sh, snow_sh, evapc_sh, shfrc, qcu, qlu, qiu, qc, &
+    !$acc     cbmf, rliq, cnt, cnb, sh_e_ed_ratio, uflx_diag, vflx_diag, ufrc_diag, wu_diag, &
+    !$acc     qtu_diag, thlu_diag, thvu_diag, uu_diag, vu_diag, qtu_emf_diag, thlu_emf_diag, &
+    !$acc     uu_emf_diag, vu_emf_diag, uemf_diag, flxrain_diag, flxsnow_diag, qvten_diag, &
+    !$acc     qlten_diag, qiten_diag, qtten_diag, slten_diag, dwten_diag, diten_diag, &
+    !$acc     ntraprd_diag, ntsnprd_diag, excessu_arr_diag, excess0_arr_diag, xc_arr_diag, &
+    !$acc     aquad_arr_diag, bquad_arr_diag, cquad_arr_diag, bogbot_arr_diag, &
+    !$acc     bogtop_arr_diag, fer_out, fdr_out, cinh_diag, cinlclh_diag, ufrcinvbase_diag, &
+    !$acc     ufrclcl_diag, winvbase_diag, wlcl_diag, plcl_diag, pinv_diag, plfc_diag, &
+    !$acc     pbup_diag, ppen_diag, qtsrc_diag, thlsrc_diag, thvlsrc_diag, emfkbup_diag, &
+    !$acc     cbmflimit_diag, tkeavg_diag, zinv_diag, rcwp_diag, rlwp_diag, riwp_diag, &
+    !$acc     exit_UWCu_diag, exit_conden_diag, exit_klclmkx_diag, exit_klfcmkx_diag, &
+    !$acc     exit_ufrc_diag, exit_wtw_diag, exit_drycore_diag, exit_wu_diag, &
+    !$acc     exit_cufilter_diag, exit_kinv1_diag, exit_rei_diag, limit_shcu_diag, &
+    !$acc     limit_negcon_diag, limit_ufrc_diag, limit_ppen_diag, limit_emf_diag, &
+    !$acc     limit_cinlcl_diag, limit_cin_diag, limit_cbmf_diag, limit_rei_diag, &
+    !$acc     ind_delcin_diag) &
+    !$acc   create(ps0_rev, zs0_rev, p0_rev, z0_rev, dp0_rev, dpdry0_rev, u0_rev, v0_rev, &
+    !$acc     qv0_rev, ql0_rev, qi0_rev, t0_rev, s0_rev, tr0_rev, tke_rev, umf_rev, qvten_rev, &
+    !$acc     qlten_rev, qiten_rev, sten_rev, uten_rev, vten_rev, trten_rev, qrten_rev, &
+    !$acc     qsten_rev, evapc_rev, slflx_rev, qtflx_rev, flxprc_rev, flxsnw_rev, cufrc_rev, &
+    !$acc     qcu_rev, qlu_rev, qiu_rev, qc_rev, cnt_rev, cnb_rev)
+
     !--------------------------------------------------------------------------
     ! Reverse vertical ordering from model (TOA-to-surface) to
     ! compute_uwshcu convention (bottom-to-top, k=1 is surface)
     !--------------------------------------------------------------------------
 
     ! Layer midpoint fields
+    !$acc parallel loop gang vector collapse(2) default(present)
     do k = 1, pver
-      k_inv = pver + 1 - k
-      p0_rev(:ncol, k)       = pmid(:ncol, k_inv)
-      u0_rev(:ncol, k)       = u(:ncol, k_inv)
-      v0_rev(:ncol, k)       = v(:ncol, k_inv)
-      z0_rev(:ncol, k)       = zm(:ncol, k_inv)
-      dp0_rev(:ncol, k)      = pdel(:ncol, k_inv)
-      dpdry0_rev(:ncol, k)   = pdeldry(:ncol, k_inv)
-      qv0_rev(:ncol, k)      = qv0(:ncol, k_inv)
-      ql0_rev(:ncol, k)      = ql0(:ncol, k_inv)
-      qi0_rev(:ncol, k)      = qi0(:ncol, k_inv)
-      t0_rev(:ncol, k)       = t(:ncol, k_inv)
-      s0_rev(:ncol, k)       = s(:ncol, k_inv)
-      do m = 1, ncnst
-        tr0_rev(:ncol, k, m) = tr0(:ncol, k_inv, m)
+      do i = 1, ncol
+        k_inv = pver + 1 - k
+        p0_rev(i, k)       = pmid(i, k_inv)
+        u0_rev(i, k)       = u(i, k_inv)
+        v0_rev(i, k)       = v(i, k_inv)
+        z0_rev(i, k)       = zm(i, k_inv)
+        dp0_rev(i, k)      = pdel(i, k_inv)
+        dpdry0_rev(i, k)   = pdeldry(i, k_inv)
+        qv0_rev(i, k)      = qv0(i, k_inv)
+        ql0_rev(i, k)      = ql0(i, k_inv)
+        qi0_rev(i, k)      = qi0(i, k_inv)
+        t0_rev(i, k)       = t(i, k_inv)
+        s0_rev(i, k)       = s(i, k_inv)
+      end do
+    end do
+    !$acc parallel loop gang vector collapse(3) default(present)
+    do m = 1, ncnst
+      do k = 1, pver
+        do i = 1, ncol
+          tr0_rev(i, k, m) = tr0(i, pver + 1 - k, m)
+        end do
       end do
     end do
 
     ! Interface fields (0:pver in bottom-to-top = 1:pver+1 in TOA-to-surface)
+    !$acc parallel loop gang vector collapse(2) default(present)
     do k = 0, pver
-      k_inv = pver + 1 - k
-      ps0_rev(:ncol, k) = pint(:ncol, k_inv)
-      zs0_rev(:ncol, k) = zi(:ncol, k_inv)
-      tke_rev(:ncol, k) = tke(:ncol, k_inv)
+      do i = 1, ncol
+        k_inv = pver + 1 - k
+        ps0_rev(i, k) = pint(i, k_inv)
+        zs0_rev(i, k) = zi(i, k_inv)
+        tke_rev(i, k) = tke(i, k_inv)
+      end do
     end do
 
     !--------------------------------------------------------------------------
@@ -524,76 +572,97 @@ contains
       errmsg          = errmsg,       &
       errflg          = errflg)
 
-    if (errflg /= 0) return
+    if (errflg == 0) then
 
     !--------------------------------------------------------------------------
     ! Reverse cloud top/base interface indices back to model (TOA-to-surface)
     !--------------------------------------------------------------------------
-    cnt(:ncol) = pver + 1 - cnt_rev(:ncol)
-    cnb(:ncol) = pver + 1 - cnb_rev(:ncol)
+    !$acc parallel loop gang vector default(present)
+    do i = 1, ncol
+      cnt(i) = pver + 1 - cnt_rev(i)
+      cnb(i) = pver + 1 - cnb_rev(i)
+    end do
 
     !--------------------------------------------------------------------------
     ! Reverse interface fields (0:pver bottom-to-top -> 1:pver+1 TOA-to-surface)
     !--------------------------------------------------------------------------
+    !$acc parallel loop gang vector collapse(2) default(present)
     do k = 0, pver
-      k_inv = pver + 1 - k
-      cmfmc_sh(:ncol, k_inv) = umf_rev(:ncol, k)
-      cmfsl(:ncol, k_inv)    = slflx_rev(:ncol, k)
-      ! Convert qtflx [kg m-2 s-1] from driver subroutine to cmflq [W m-2] mult by latvap.
-      ! cmflq: total water flux due to shallow convection.
-      cmflq(:ncol, k_inv)    = qtflx_rev(:ncol, k) * xlv
-      flxprc_sh(:ncol, k_inv) = flxprc_rev(:ncol, k)
-      flxsnw_sh(:ncol, k_inv) = flxsnw_rev(:ncol, k)
+      do i = 1, ncol
+        k_inv = pver + 1 - k
+        cmfmc_sh(i, k_inv) = umf_rev(i, k)
+        cmfsl(i, k_inv)    = slflx_rev(i, k)
+        ! Convert qtflx [kg m-2 s-1] from driver subroutine to cmflq [W m-2] mult by latvap.
+        ! cmflq: total water flux due to shallow convection.
+        cmflq(i, k_inv)    = qtflx_rev(i, k) * xlv
+        flxprc_sh(i, k_inv) = flxprc_rev(i, k)
+        flxsnw_sh(i, k_inv) = flxsnw_rev(i, k)
+      end do
     end do
 
     !--------------------------------------------------------------------------
     ! Reverse layer midpoint fields
     !--------------------------------------------------------------------------
+    !$acc parallel loop gang vector collapse(2) default(present)
     do k = 1, pver
-      k_inv = pver + 1 - k
-      sten(:ncol, k_inv)     = sten_rev(:ncol, k)
-      uten(:ncol, k_inv)     = uten_rev(:ncol, k)
-      vten(:ncol, k_inv)     = vten_rev(:ncol, k)
-      qrten(:ncol, k_inv)    = qrten_rev(:ncol, k)
-      qsten(:ncol, k_inv)    = qsten_rev(:ncol, k)
-      evapc_sh(:ncol, k_inv) = evapc_rev(:ncol, k)
-      shfrc(:ncol, k_inv)    = cufrc_rev(:ncol, k)
-      qcu(:ncol, k_inv)      = qcu_rev(:ncol, k)
-      qlu(:ncol, k_inv)      = qlu_rev(:ncol, k)
-      qiu(:ncol, k_inv)      = qiu_rev(:ncol, k)
-      qc(:ncol, k_inv)       = qc_rev(:ncol, k)
-      do m = 1, ncnst
-        trten(:ncol, k_inv, m) = trten_rev(:ncol, k, m)
+      do i = 1, ncol
+        k_inv = pver + 1 - k
+        sten(i, k_inv)     = sten_rev(i, k)
+        uten(i, k_inv)     = uten_rev(i, k)
+        vten(i, k_inv)     = vten_rev(i, k)
+        qrten(i, k_inv)    = qrten_rev(i, k)
+        qsten(i, k_inv)    = qsten_rev(i, k)
+        evapc_sh(i, k_inv) = evapc_rev(i, k)
+        shfrc(i, k_inv)    = cufrc_rev(i, k)
+        qcu(i, k_inv)      = qcu_rev(i, k)
+        qlu(i, k_inv)      = qlu_rev(i, k)
+        qiu(i, k_inv)      = qiu_rev(i, k)
+        qc(i, k_inv)       = qc_rev(i, k)
+
+        ! these are for diagnostics only:
+        qvten_diag(i, k_inv)    = qvten_rev(i, k)
+        qlten_diag(i, k_inv)    = qlten_rev(i, k)
+        qiten_diag(i, k_inv)    = qiten_rev(i, k)
+
+        ! sum qrten and qsten to form cmfdqr.
+        cmfdqr(i, k_inv)   = qrten(i, k_inv) + qsten(i, k_inv)
       end do
-
-      ! these are for diagnostics only:
-      qvten_diag(:ncol, k_inv)    = qvten_rev(:ncol, k)
-      qlten_diag(:ncol, k_inv)    = qlten_rev(:ncol, k)
-      qiten_diag(:ncol, k_inv)    = qiten_rev(:ncol, k)
-
-      ! sum qrten and qsten to form cmfdqr.
-      cmfdqr(:ncol, k_inv)   = qrten(:ncol, k_inv) + qsten(:ncol, k_inv)
+    end do
+    !$acc parallel loop gang vector collapse(3) default(present)
+    do m = 1, ncnst
+      do k = 1, pver
+        do i = 1, ncol
+          trten(i, pver + 1 - k, m) = trten_rev(i, k, m)
+        end do
+      end do
     end do
 
     !--------------------------------------------------------------------------
     ! Compute entrainment/(entrainment+detrainment) ratio diagnostic
     ! Default to -1 where neither rate is significant
     !--------------------------------------------------------------------------
-    sh_e_ed_ratio(:ncol, :) = -1.0_kind_phys
+    !$acc parallel loop gang vector collapse(2) default(present)
     do k = 1, pver
       do i = 1, ncol
         if (max(fer_out(i, k), fdr_out(i, k)) > 1.0e-10_kind_phys) then
           sh_e_ed_ratio(i, k) = max(fer_out(i, k), 0.0_kind_phys) &
                                 / (max(fer_out(i, k), 0.0_kind_phys) &
                                    + max(fdr_out(i, k), 0.0_kind_phys))
+        else
+          sh_e_ed_ratio(i, k) = -1.0_kind_phys
         end if
       end do
     end do
+
+    end if   ! errflg == 0
+
+    !$acc end data
 
   end subroutine uw_convect_shallow_run
 
   ! below internal subroutines:
   pure real(kind_phys) function exnf(pressure)
+    !$acc routine seq
     real(kind_phys), intent(in)              :: pressure
     exnf = (pressure/p00)**rovcp
   end function exnf
@@ -656,9 +725,9 @@ contains
     ! dependency to get constituent index
     use ccpp_scheme_utils,         only: ccpp_constituent_index
 
-    use wv_saturation, only: findsp_vc
+    use wv_saturation, only: findsp
     use wv_saturation, only: qsat
-    use shr_spfn_mod, only: erfc => shr_spfn_erfc
+    use atmos_phys_erfc, only: erfc => atmos_phys_erfc_r8
 
     integer, intent(in)    :: mix
     integer, intent(in)    :: mkx
@@ -667,134 +736,134 @@ contains
     real(kind_phys), intent(in)    :: dt                              ! Physics time step [s]
     type(ccpp_constituent_prop_ptr_t), &
                      intent(in)    :: const_props(:)                  ! ccpp constituent properties pointer
-    real(kind_phys), intent(in)    :: qmin(ncnst)                     ! constituent minimum values
-    real(kind_phys), intent(in)    :: ps0_in(mix, 0:mkx)              ! Environmental pressure at the interfaces [ Pa ]
-    real(kind_phys), intent(in)    :: zs0_in(mix, 0:mkx)              ! Environmental height at the interfaces [ m ]
-    real(kind_phys), intent(in)    :: p0_in(mix, mkx)                 ! Environmental pressure at the layer mid-point [ Pa ]
-    real(kind_phys), intent(in)    :: z0_in(mix, mkx)                 ! Environmental height at the layer mid-point [ m ]
-    real(kind_phys), intent(in)    :: dp0_in(mix, mkx)                ! Environmental layer pressure thickness [ Pa ] > 0.
-    real(kind_phys), intent(in)    :: dpdry0_in(mix, mkx)             ! Environmental dry layer pressure thickness [ Pa ]
-    real(kind_phys), intent(in)    :: u0_in(mix, mkx)                 ! Environmental zonal wind [ m/s ]
-    real(kind_phys), intent(in)    :: v0_in(mix, mkx)                 ! Environmental meridional wind [ m/s ]
-    real(kind_phys), intent(in)    :: qv0_in(mix, mkx)                ! Environmental water vapor specific humidity [ kg/kg ]
-    real(kind_phys), intent(in)    :: ql0_in(mix, mkx)                ! Environmental liquid water specific humidity [ kg/kg ]
-    real(kind_phys), intent(in)    :: qi0_in(mix, mkx)                ! Environmental ice specific humidity [ kg/kg ]
-    real(kind_phys), intent(in)    :: t0_in(mix, mkx)                 ! Environmental temperature [ K ]
-    real(kind_phys), intent(in)    :: s0_in(mix, mkx)                 ! Environmental dry static energy [ J/kg ]
-    real(kind_phys), intent(in)    :: tr0_in(mix, mkx, ncnst)         ! Environmental tracers [ #, kg/kg ]
-    real(kind_phys), intent(in)    :: tke_in(mix, 0:mkx)              ! Turbulent kinetic energy at the interfaces [ m2/s2 ]
-    real(kind_phys), intent(in)    :: pblh_in(mix)                    ! Height of PBL [ m ]
-    real(kind_phys), intent(inout) :: cush_inout(mix)                 ! Convective scale height [ m ]
+    real(kind_phys), intent(in)    :: qmin(:)                     ! constituent minimum values
+    real(kind_phys), intent(in)    :: ps0_in(:, 0:)              ! Environmental pressure at the interfaces [ Pa ]
+    real(kind_phys), intent(in)    :: zs0_in(:, 0:)              ! Environmental height at the interfaces [ m ]
+    real(kind_phys), intent(in)    :: p0_in(:, :)                 ! Environmental pressure at the layer mid-point [ Pa ]
+    real(kind_phys), intent(in)    :: z0_in(:, :)                 ! Environmental height at the layer mid-point [ m ]
+    real(kind_phys), intent(in)    :: dp0_in(:, :)                ! Environmental layer pressure thickness [ Pa ] > 0.
+    real(kind_phys), intent(in)    :: dpdry0_in(:, :)             ! Environmental dry layer pressure thickness [ Pa ]
+    real(kind_phys), intent(in)    :: u0_in(:, :)                 ! Environmental zonal wind [ m/s ]
+    real(kind_phys), intent(in)    :: v0_in(:, :)                 ! Environmental meridional wind [ m/s ]
+    real(kind_phys), intent(in)    :: qv0_in(:, :)                ! Environmental water vapor specific humidity [ kg/kg ]
+    real(kind_phys), intent(in)    :: ql0_in(:, :)                ! Environmental liquid water specific humidity [ kg/kg ]
+    real(kind_phys), intent(in)    :: qi0_in(:, :)                ! Environmental ice specific humidity [ kg/kg ]
+    real(kind_phys), intent(in)    :: t0_in(:, :)                 ! Environmental temperature [ K ]
+    real(kind_phys), intent(in)    :: s0_in(:, :)                 ! Environmental dry static energy [ J/kg ]
+    real(kind_phys), intent(in)    :: tr0_in(:, :, :)         ! Environmental tracers [ #, kg/kg ]
+    real(kind_phys), intent(in)    :: tke_in(:, 0:)              ! Turbulent kinetic energy at the interfaces [ m2/s2 ]
+    real(kind_phys), intent(in)    :: pblh_in(:)                    ! Height of PBL [ m ]
+    real(kind_phys), intent(inout) :: cush_inout(:)                 ! Convective scale height [ m ]
 
-    real(kind_phys), intent(out)   :: umf_out(mix, 0:mkx)             ! Updraft mass flux at the interfaces [ kg/m2/s ]
-    real(kind_phys), intent(out)   :: qvten_out(mix, mkx)             ! Tendency of water vapor specific humidity [kg kg-1 s-1]
-    real(kind_phys), intent(out)   :: qlten_out(mix, mkx)             ! Tendency of liquid water specific humidity [kg kg-1 s-1]
-    real(kind_phys), intent(out)   :: qiten_out(mix, mkx)             ! Tendency of ice specific humidity [kg kg-1 s-1]
-    real(kind_phys), intent(out)   :: sten_out(mix, mkx)              ! Tendency of dry static energy [ J/kg/s ]
-    real(kind_phys), intent(out)   :: uten_out(mix, mkx)              ! Tendency of zonal wind [ m/s2 ]
-    real(kind_phys), intent(out)   :: vten_out(mix, mkx)              ! Tendency of meridional wind [ m/s2 ]
-    real(kind_phys), intent(out)   :: trten_out(mix, mkx, ncnst)      ! Tendency of tracers [ #/s, kg/kg/s ]
-    real(kind_phys), intent(out)   :: qrten_out(mix, mkx)             ! Tendency of rain water specific humidity [ kg/kg/s ]
-    real(kind_phys), intent(out)   :: qsten_out(mix, mkx)             ! Tendency of snow specific humidity [ kg/kg/s ]
-    real(kind_phys), intent(out)   :: precip_out(mix)                 ! Precipitation ( rain + snow ) rate at surface [ m/s ]
-    real(kind_phys), intent(out)   :: snow_out(mix)                   ! Snow rate at surface [ m/s ]
-    real(kind_phys), intent(out)   :: evapc_out(mix, mkx)             ! Tendency of evaporation of precipitation [ kg/kg/s ]
-    real(kind_phys), intent(out)   :: slflx_out(mix, 0:mkx)           ! Updraft/pen.entrainment liquid static energy flux [ J/kg * kg/m2/s ]
-    real(kind_phys), intent(out)   :: qtflx_out(mix, 0:mkx)           ! updraft/pen.entrainment total water flux [ kg/kg * kg/m2/s ]
-    real(kind_phys), intent(out)   :: flxprc1_out(mix, 0:mkx)         ! Precipitation (rain+snow) flux at interfaces [kg m-2 s-1]
-    real(kind_phys), intent(out)   :: flxsnow1_out(mix, 0:mkx)        ! Snow flux at interfaces [kg m-2 s-1]
-    real(kind_phys), intent(out)   :: cufrc_out(mix, mkx)             ! Shallow cumulus cloud fraction at the layer mid-point [ fraction ]
-    real(kind_phys), intent(out)   :: qcu_out(mix, mkx)               ! Condensate water specific humidity within cumulus updraft [ kg/kg ]
-    real(kind_phys), intent(out)   :: qlu_out(mix, mkx)               ! Liquid water specific humidity within cumulus updraft [ kg/kg ]
-    real(kind_phys), intent(out)   :: qiu_out(mix, mkx)               ! Ice specific humidity within cumulus updraft [ kg/kg ]
-    real(kind_phys), intent(out)   :: cbmf_out(mix)                   ! Cloud base mass flux [ kg/m2/s ]
-    real(kind_phys), intent(out)   :: qc_out(mix, mkx)                ! Tendency of detrained cumulus condensate into the environment [ kg/kg/s ]
-    real(kind_phys), intent(out)   :: rliq_out(mix)                   ! Vertical integral of qc_out [ m/s ]
-    integer,         intent(out)   :: cnt_out(mix)                    ! Cumulus top  interface index, cnt = kpen [ no ]
-    integer,         intent(out)   :: cnb_out(mix)                    ! Cumulus base interface index, cnb = krel - 1 [ no ]
-    real(kind_phys), intent(out)   :: fer_out(mix, mkx)               ! Fractional lateral entrainment rate [Pa-1]
-    real(kind_phys), intent(out)   :: fdr_out(mix, mkx)               ! Fractional lateral detrainment rate [Pa-1]
+    real(kind_phys), intent(out)   :: umf_out(:, 0:)             ! Updraft mass flux at the interfaces [ kg/m2/s ]
+    real(kind_phys), intent(out)   :: qvten_out(:, :)             ! Tendency of water vapor specific humidity [kg kg-1 s-1]
+    real(kind_phys), intent(out)   :: qlten_out(:, :)             ! Tendency of liquid water specific humidity [kg kg-1 s-1]
+    real(kind_phys), intent(out)   :: qiten_out(:, :)             ! Tendency of ice specific humidity [kg kg-1 s-1]
+    real(kind_phys), intent(out)   :: sten_out(:, :)              ! Tendency of dry static energy [ J/kg/s ]
+    real(kind_phys), intent(out)   :: uten_out(:, :)              ! Tendency of zonal wind [ m/s2 ]
+    real(kind_phys), intent(out)   :: vten_out(:, :)              ! Tendency of meridional wind [ m/s2 ]
+    real(kind_phys), intent(out)   :: trten_out(:, :, :)      ! Tendency of tracers [ #/s, kg/kg/s ]
+    real(kind_phys), intent(out)   :: qrten_out(:, :)             ! Tendency of rain water specific humidity [ kg/kg/s ]
+    real(kind_phys), intent(out)   :: qsten_out(:, :)             ! Tendency of snow specific humidity [ kg/kg/s ]
+    real(kind_phys), intent(out)   :: precip_out(:)                 ! Precipitation ( rain + snow ) rate at surface [ m/s ]
+    real(kind_phys), intent(out)   :: snow_out(:)                   ! Snow rate at surface [ m/s ]
+    real(kind_phys), intent(out)   :: evapc_out(:, :)             ! Tendency of evaporation of precipitation [ kg/kg/s ]
+    real(kind_phys), intent(out)   :: slflx_out(:, 0:)           ! Updraft/pen.entrainment liquid static energy flux [ J/kg * kg/m2/s ]
+    real(kind_phys), intent(out)   :: qtflx_out(:, 0:)           ! updraft/pen.entrainment total water flux [ kg/kg * kg/m2/s ]
+    real(kind_phys), intent(out)   :: flxprc1_out(:, 0:)         ! Precipitation (rain+snow) flux at interfaces [kg m-2 s-1]
+    real(kind_phys), intent(out)   :: flxsnow1_out(:, 0:)        ! Snow flux at interfaces [kg m-2 s-1]
+    real(kind_phys), intent(out)   :: cufrc_out(:, :)             ! Shallow cumulus cloud fraction at the layer mid-point [ fraction ]
+    real(kind_phys), intent(out)   :: qcu_out(:, :)               ! Condensate water specific humidity within cumulus updraft [ kg/kg ]
+    real(kind_phys), intent(out)   :: qlu_out(:, :)               ! Liquid water specific humidity within cumulus updraft [ kg/kg ]
+    real(kind_phys), intent(out)   :: qiu_out(:, :)               ! Ice specific humidity within cumulus updraft [ kg/kg ]
+    real(kind_phys), intent(out)   :: cbmf_out(:)                   ! Cloud base mass flux [ kg/m2/s ]
+    real(kind_phys), intent(out)   :: qc_out(:, :)                ! Tendency of detrained cumulus condensate into the environment [ kg/kg/s ]
+    real(kind_phys), intent(out)   :: rliq_out(:)                   ! Vertical integral of qc_out [ m/s ]
+    integer,         intent(out)   :: cnt_out(:)                    ! Cumulus top  interface index, cnt = kpen [ no ]
+    integer,         intent(out)   :: cnb_out(:)                    ! Cumulus base interface index, cnb = krel - 1 [ no ]
+    real(kind_phys), intent(out)   :: fer_out(:, :)               ! Fractional lateral entrainment rate [Pa-1]
+    real(kind_phys), intent(out)   :: fdr_out(:, :)               ! Fractional lateral detrainment rate [Pa-1]
 
     ! Diagnostic output variables:
     ! Diagnostic interface fields (on model interfaces, 1=TOA)
-    real(kind_phys), intent(out) :: uflx_out(mix, mkx+1)       ! Zonal momentum flux [m s-1 kg m-2 s-1]
-    real(kind_phys), intent(out) :: vflx_out(mix, mkx+1)       ! Meridional momentum flux [m s-1 kg m-2 s-1]
-    real(kind_phys), intent(out) :: ufrc_out(mix, mkx+1)       ! Updraft fractional area [fraction]
-    real(kind_phys), intent(out) :: wu_out(mix, mkx+1)         ! Updraft vertical velocity [m s-1]
-    real(kind_phys), intent(out) :: qtu_out(mix, mkx+1)        ! Updraft total water [kg kg-1]
-    real(kind_phys), intent(out) :: thlu_out(mix, mkx+1)       ! Updraft liquid potential temperature [K]
-    real(kind_phys), intent(out) :: thvu_out(mix, mkx+1)       ! Updraft virtual potential temperature [K]
-    real(kind_phys), intent(out) :: uu_out(mix, mkx+1)         ! Updraft zonal wind [m s-1]
-    real(kind_phys), intent(out) :: vu_out(mix, mkx+1)         ! Updraft meridional wind [m s-1]
-    real(kind_phys), intent(out) :: qtu_emf_out(mix, mkx+1)    ! Pen. ent. total water [kg kg-1]
-    real(kind_phys), intent(out) :: thlu_emf_out(mix, mkx+1)   ! Pen. ent. liquid potential temperature [K]
-    real(kind_phys), intent(out) :: uu_emf_out(mix, mkx+1)     ! Pen. ent. zonal wind [m s-1]
-    real(kind_phys), intent(out) :: vu_emf_out(mix, mkx+1)     ! Pen. ent. meridional wind [m s-1]
-    real(kind_phys), intent(out) :: uemf_out(mix, mkx+1)       ! Net upward mass flux (umf+emf) [kg m-2 s-1]
-    real(kind_phys), intent(out) :: flxrain_out(mix, mkx+1)    ! Rain flux induced by cumulus [kg m-2 s-1]
-    real(kind_phys), intent(out) :: flxsnow_out(mix, mkx+1)    ! Snow flux induced by cumulus [kg m-2 s-1]
+    real(kind_phys), intent(out) :: uflx_out(:, :)       ! Zonal momentum flux [m s-1 kg m-2 s-1]
+    real(kind_phys), intent(out) :: vflx_out(:, :)       ! Meridional momentum flux [m s-1 kg m-2 s-1]
+    real(kind_phys), intent(out) :: ufrc_out(:, :)       ! Updraft fractional area [fraction]
+    real(kind_phys), intent(out) :: wu_out(:, :)         ! Updraft vertical velocity [m s-1]
+    real(kind_phys), intent(out) :: qtu_out(:, :)        ! Updraft total water [kg kg-1]
+    real(kind_phys), intent(out) :: thlu_out(:, :)       ! Updraft liquid potential temperature [K]
+    real(kind_phys), intent(out) :: thvu_out(:, :)       ! Updraft virtual potential temperature [K]
+    real(kind_phys), intent(out) :: uu_out(:, :)         ! Updraft zonal wind [m s-1]
+    real(kind_phys), intent(out) :: vu_out(:, :)         ! Updraft meridional wind [m s-1]
+    real(kind_phys), intent(out) :: qtu_emf_out(:, :)    ! Pen. ent. total water [kg kg-1]
+    real(kind_phys), intent(out) :: thlu_emf_out(:, :)   ! Pen. ent. liquid potential temperature [K]
+    real(kind_phys), intent(out) :: uu_emf_out(:, :)     ! Pen. ent. zonal wind [m s-1]
+    real(kind_phys), intent(out) :: vu_emf_out(:, :)     ! Pen. ent. meridional wind [m s-1]
+    real(kind_phys), intent(out) :: uemf_out(:, :)       ! Net upward mass flux (umf+emf) [kg m-2 s-1]
+    real(kind_phys), intent(out) :: flxrain_out(:, :)    ! Rain flux induced by cumulus [kg m-2 s-1]
+    real(kind_phys), intent(out) :: flxsnow_out(:, :)    ! Snow flux induced by cumulus [kg m-2 s-1]
 
     ! Diagnostic midpoint fields (on model levels, 1=TOA)
-    real(kind_phys), intent(out) :: qtten_out(mix, mkx)        ! Tendency of total water [kg kg-1 s-1]
-    real(kind_phys), intent(out) :: slten_out(mix, mkx)        ! Tendency of liquid static energy [J kg-1 s-1]
-    real(kind_phys), intent(out) :: dwten_out(mix, mkx)        ! Expelled cloud water tendency [kg kg-1 s-1]
-    real(kind_phys), intent(out) :: diten_out(mix, mkx)        ! Expelled cloud ice tendency [kg kg-1 s-1]
-    real(kind_phys), intent(out) :: ntraprd_out(mix, mkx)      ! Net rain production rate [kg kg-1 s-1]
-    real(kind_phys), intent(out) :: ntsnprd_out(mix, mkx)      ! Net snow production rate [kg kg-1 s-1]
-    real(kind_phys), intent(out) :: excessu_arr_out(mix, mkx)  ! Updraft saturation excess [1]
-    real(kind_phys), intent(out) :: excess0_arr_out(mix, mkx)  ! Environment saturation excess [1]
-    real(kind_phys), intent(out) :: xc_arr_out(mix, mkx)       ! Critical mixing fraction [1]
-    real(kind_phys), intent(out) :: aquad_arr_out(mix, mkx)    ! Quadratic coefficient a [1]
-    real(kind_phys), intent(out) :: bquad_arr_out(mix, mkx)    ! Quadratic coefficient b [1]
-    real(kind_phys), intent(out) :: cquad_arr_out(mix, mkx)    ! Quadratic coefficient c [1]
-    real(kind_phys), intent(out) :: bogbot_arr_out(mix, mkx)   ! Cloud buoyancy at base interface [1]
-    real(kind_phys), intent(out) :: bogtop_arr_out(mix, mkx)   ! Cloud buoyancy at top interface [1]
+    real(kind_phys), intent(out) :: qtten_out(:, :)        ! Tendency of total water [kg kg-1 s-1]
+    real(kind_phys), intent(out) :: slten_out(:, :)        ! Tendency of liquid static energy [J kg-1 s-1]
+    real(kind_phys), intent(out) :: dwten_out(:, :)        ! Expelled cloud water tendency [kg kg-1 s-1]
+    real(kind_phys), intent(out) :: diten_out(:, :)        ! Expelled cloud ice tendency [kg kg-1 s-1]
+    real(kind_phys), intent(out) :: ntraprd_out(:, :)      ! Net rain production rate [kg kg-1 s-1]
+    real(kind_phys), intent(out) :: ntsnprd_out(:, :)      ! Net snow production rate [kg kg-1 s-1]
+    real(kind_phys), intent(out) :: excessu_arr_out(:, :)  ! Updraft saturation excess [1]
+    real(kind_phys), intent(out) :: excess0_arr_out(:, :)  ! Environment saturation excess [1]
+    real(kind_phys), intent(out) :: xc_arr_out(:, :)       ! Critical mixing fraction [1]
+    real(kind_phys), intent(out) :: aquad_arr_out(:, :)    ! Quadratic coefficient a [1]
+    real(kind_phys), intent(out) :: bquad_arr_out(:, :)    ! Quadratic coefficient b [1]
+    real(kind_phys), intent(out) :: cquad_arr_out(:, :)    ! Quadratic coefficient c [1]
+    real(kind_phys), intent(out) :: bogbot_arr_out(:, :)   ! Cloud buoyancy at base interface [1]
+    real(kind_phys), intent(out) :: bogtop_arr_out(:, :)   ! Cloud buoyancy at top interface [1]
 
     ! Diagnostic 1D fields
-    real(kind_phys), intent(out) :: cinh_out(mix)              ! CIN to LFC [J kg-1]
-    real(kind_phys), intent(out) :: cinlclh_out(mix)           ! CIN to LCL [J kg-1]
-    real(kind_phys), intent(out) :: ufrcinvbase_out(mix)       ! Updraft fraction at PBL top [fraction]
-    real(kind_phys), intent(out) :: ufrclcl_out(mix)           ! Updraft fraction at LCL [fraction]
-    real(kind_phys), intent(out) :: winvbase_out(mix)          ! Updraft velocity at PBL top [m s-1]
-    real(kind_phys), intent(out) :: wlcl_out(mix)              ! Updraft velocity at LCL [m s-1]
-    real(kind_phys), intent(out) :: plcl_out(mix)              ! LCL pressure [Pa]
-    real(kind_phys), intent(out) :: pinv_out(mix)              ! PBL top pressure [Pa]
-    real(kind_phys), intent(out) :: plfc_out(mix)              ! LFC pressure [Pa]
-    real(kind_phys), intent(out) :: pbup_out(mix)              ! Positive buoyancy top pressure [Pa]
-    real(kind_phys), intent(out) :: ppen_out(mix)              ! Cumulus top pressure [Pa]
-    real(kind_phys), intent(out) :: qtsrc_out(mix)             ! Source air total water [kg kg-1]
-    real(kind_phys), intent(out) :: thlsrc_out(mix)            ! Source air liquid potential temperature [K]
-    real(kind_phys), intent(out) :: thvlsrc_out(mix)           ! Source air liquid virtual potential temperature [K]
-    real(kind_phys), intent(out) :: emfkbup_out(mix)           ! Pen. ent. mass flux at kbup [kg m-2 s-1]
-    real(kind_phys), intent(out) :: cbmflimit_out(mix)         ! Cloud base mass flux limiter [kg m-2 s-1]
-    real(kind_phys), intent(out) :: tkeavg_out(mix)            ! PBL-averaged TKE [m2 s-2]
-    real(kind_phys), intent(out) :: zinv_out(mix)              ! Inversion base height [m]
-    real(kind_phys), intent(out) :: rcwp_out(mix)              ! Cumulus LWP+IWP [kg m-2]
-    real(kind_phys), intent(out) :: rlwp_out(mix)              ! Cumulus LWP [kg m-2]
-    real(kind_phys), intent(out) :: riwp_out(mix)              ! Cumulus IWP [kg m-2]
+    real(kind_phys), intent(out) :: cinh_out(:)              ! CIN to LFC [J kg-1]
+    real(kind_phys), intent(out) :: cinlclh_out(:)           ! CIN to LCL [J kg-1]
+    real(kind_phys), intent(out) :: ufrcinvbase_out(:)       ! Updraft fraction at PBL top [fraction]
+    real(kind_phys), intent(out) :: ufrclcl_out(:)           ! Updraft fraction at LCL [fraction]
+    real(kind_phys), intent(out) :: winvbase_out(:)          ! Updraft velocity at PBL top [m s-1]
+    real(kind_phys), intent(out) :: wlcl_out(:)              ! Updraft velocity at LCL [m s-1]
+    real(kind_phys), intent(out) :: plcl_out(:)              ! LCL pressure [Pa]
+    real(kind_phys), intent(out) :: pinv_out(:)              ! PBL top pressure [Pa]
+    real(kind_phys), intent(out) :: plfc_out(:)              ! LFC pressure [Pa]
+    real(kind_phys), intent(out) :: pbup_out(:)              ! Positive buoyancy top pressure [Pa]
+    real(kind_phys), intent(out) :: ppen_out(:)              ! Cumulus top pressure [Pa]
+    real(kind_phys), intent(out) :: qtsrc_out(:)             ! Source air total water [kg kg-1]
+    real(kind_phys), intent(out) :: thlsrc_out(:)            ! Source air liquid potential temperature [K]
+    real(kind_phys), intent(out) :: thvlsrc_out(:)           ! Source air liquid virtual potential temperature [K]
+    real(kind_phys), intent(out) :: emfkbup_out(:)           ! Pen. ent. mass flux at kbup [kg m-2 s-1]
+    real(kind_phys), intent(out) :: cbmflimit_out(:)         ! Cloud base mass flux limiter [kg m-2 s-1]
+    real(kind_phys), intent(out) :: tkeavg_out(:)            ! PBL-averaged TKE [m2 s-2]
+    real(kind_phys), intent(out) :: zinv_out(:)              ! Inversion base height [m]
+    real(kind_phys), intent(out) :: rcwp_out(:)              ! Cumulus LWP+IWP [kg m-2]
+    real(kind_phys), intent(out) :: rlwp_out(:)              ! Cumulus LWP [kg m-2]
+    real(kind_phys), intent(out) :: riwp_out(:)              ! Cumulus IWP [kg m-2]
 
     ! Diagnostic exit/limit flags
-    real(kind_phys), intent(out) :: exit_UWCu(mix)
-    real(kind_phys), intent(out) :: exit_conden(mix)
-    real(kind_phys), intent(out) :: exit_klclmkx(mix)
-    real(kind_phys), intent(out) :: exit_klfcmkx(mix)
-    real(kind_phys), intent(out) :: exit_ufrc(mix)
-    real(kind_phys), intent(out) :: exit_wtw(mix)
-    real(kind_phys), intent(out) :: exit_drycore(mix)
-    real(kind_phys), intent(out) :: exit_wu(mix)
-    real(kind_phys), intent(out) :: exit_cufilter(mix)
-    real(kind_phys), intent(out) :: exit_kinv1(mix)
-    real(kind_phys), intent(out) :: exit_rei(mix)
-    real(kind_phys), intent(out) :: limit_shcu(mix)
-    real(kind_phys), intent(out) :: limit_negcon(mix)
-    real(kind_phys), intent(out) :: limit_ufrc(mix)
-    real(kind_phys), intent(out) :: limit_ppen(mix)
-    real(kind_phys), intent(out) :: limit_emf(mix)
-    real(kind_phys), intent(out) :: limit_cinlcl(mix)
-    real(kind_phys), intent(out) :: limit_cin(mix)
-    real(kind_phys), intent(out) :: limit_cbmf(mix)
-    real(kind_phys), intent(out) :: limit_rei(mix)
-    real(kind_phys), intent(out) :: ind_delcin(mix)
+    real(kind_phys), intent(out) :: exit_UWCu(:)
+    real(kind_phys), intent(out) :: exit_conden(:)
+    real(kind_phys), intent(out) :: exit_klclmkx(:)
+    real(kind_phys), intent(out) :: exit_klfcmkx(:)
+    real(kind_phys), intent(out) :: exit_ufrc(:)
+    real(kind_phys), intent(out) :: exit_wtw(:)
+    real(kind_phys), intent(out) :: exit_drycore(:)
+    real(kind_phys), intent(out) :: exit_wu(:)
+    real(kind_phys), intent(out) :: exit_cufilter(:)
+    real(kind_phys), intent(out) :: exit_kinv1(:)
+    real(kind_phys), intent(out) :: exit_rei(:)
+    real(kind_phys), intent(out) :: limit_shcu(:)
+    real(kind_phys), intent(out) :: limit_negcon(:)
+    real(kind_phys), intent(out) :: limit_ufrc(:)
+    real(kind_phys), intent(out) :: limit_ppen(:)
+    real(kind_phys), intent(out) :: limit_emf(:)
+    real(kind_phys), intent(out) :: limit_cinlcl(:)
+    real(kind_phys), intent(out) :: limit_cin(:)
+    real(kind_phys), intent(out) :: limit_cbmf(:)
+    real(kind_phys), intent(out) :: limit_rei(:)
+    real(kind_phys), intent(out) :: ind_delcin(:)
 
     character(len=*),   intent(out) :: errmsg
     integer, intent(out) :: errflg
@@ -802,6 +871,10 @@ contains
     ! output from wv_saturation::findsp_vc
     real(kind_phys) :: tw0_in(mix, mkx)   ! Wet bulb temperature [K]
     real(kind_phys) :: qw0_in(mix, mkx)   ! Wet-bulb specific humidity [kg/kg]
+    integer :: findsp_status(mix, mkx)    ! findsp status per point (2: not converging, 8: enthalpy)
+    logical :: const_wet(ncnst)           ! constituent is a wet mixing ratio (const_props, host)
+    integer :: mu_err                     ! 1: critical error in the mu calculation in some column
+    integer :: first_bad                  ! (k-1)*iend+i of the first findsp failure, huge if none
 
     ! -------------------------------------------- !
     ! One-dimensional variables at each grid point !
@@ -1177,136 +1250,217 @@ contains
          ixnumice, errflg, errmsg)
     if (errflg /= 0) return
 
-    ! ------------------------------------------------------- !
-    ! Initialize output variables defined for all grid points !
-    ! ------------------------------------------------------- !
+    ! GPU: the constituent properties are host objects; look up each
+    ! constituent's wet flag once here instead of in the column loop.
+    do m = 1, ncnst
+      call const_props(m)%is_wet(const_wet(m), errflg, errmsg)
+      if (errflg /= 0) return
+    end do
 
-    umf_out(:iend, 0:mkx) = 0.0_kind_phys
-    slflx_out(:iend, 0:mkx) = 0.0_kind_phys
-    qtflx_out(:iend, 0:mkx) = 0.0_kind_phys
-    flxprc1_out(:iend, 0:mkx) = 0.0_kind_phys
-    flxsnow1_out(:iend, 0:mkx) = 0.0_kind_phys
-    qvten_out(:iend, :mkx) = 0.0_kind_phys
-    qlten_out(:iend, :mkx) = 0.0_kind_phys
-    qiten_out(:iend, :mkx) = 0.0_kind_phys
-    sten_out(:iend, :mkx) = 0.0_kind_phys
-    uten_out(:iend, :mkx) = 0.0_kind_phys
-    vten_out(:iend, :mkx) = 0.0_kind_phys
-    qrten_out(:iend, :mkx) = 0.0_kind_phys
-    qsten_out(:iend, :mkx) = 0.0_kind_phys
-    precip_out(:iend) = 0.0_kind_phys
-    snow_out(:iend) = 0.0_kind_phys
-    evapc_out(:iend, :mkx) = 0.0_kind_phys
-    cufrc_out(:iend, :mkx) = 0.0_kind_phys
-    qcu_out(:iend, :mkx) = 0.0_kind_phys
-    qlu_out(:iend, :mkx) = 0.0_kind_phys
-    qiu_out(:iend, :mkx) = 0.0_kind_phys
-    fer_out(:iend, :mkx) = 0.0_kind_phys
-    fdr_out(:iend, :mkx) = 0.0_kind_phys
-    cinh_out(:iend) = -1.0_kind_phys
-    cinlclh_out(:iend) = -1.0_kind_phys
-    cbmf_out(:iend) = 0.0_kind_phys
-    qc_out(:iend, :mkx) = 0.0_kind_phys
-    rliq_out(:iend) = 0.0_kind_phys
-    cnt_out(:iend) = mkx
-    cnb_out(:iend) = 0
-    qtten_out(:iend, :mkx) = 0.0_kind_phys
-    slten_out(:iend, :mkx) = 0.0_kind_phys
-    ufrc_out(:iend, :mkx+1) = 0.0_kind_phys
+    ! Device work: wet-bulb state, then one thread per column. Arrays are
+    ! present (uw_convect_shallow_run's data region). The outputs are
+    ! initialized per column at the top of the column loop.
+    !$acc data copyin(const_wet) create(tw0_in, qw0_in, findsp_status)
 
-    uflx_out(:iend, :mkx+1) = 0.0_kind_phys
-    vflx_out(:iend, :mkx+1) = 0.0_kind_phys
+    ! Compute wet-bulb temperature and specific humidity
+    ! for treating evaporation of precipitation.
+    ! "True" means ice will be taken into account
+    ! GPU: findsp per point (the former findsp_vc per level), statuses checked
+    ! afterwards in the same (k, i) order with findsp_vc's messages.
+    !$acc parallel loop gang vector collapse(2) default(present)
+    do k = 1, mkx
+      do i = 1, iend
+        call findsp(qv0_in(i, k), t0_in(i, k), p0_in(i, k), .true., &
+                    tw0_in(i, k), qw0_in(i, k), findsp_status(i, k))
+      end do
+    end do
 
-    trten_out(:iend, :mkx, :ncnst) = 0.0_kind_phys
+    ! First failure in (k, i) order, as findsp_vc reported it.
+    first_bad = huge(1)
+    !$acc parallel loop gang vector collapse(2) default(present) reduction(min:first_bad)
+    do k = 1, mkx
+      do i = 1, iend
+        if (findsp_status(i, k) == 2 .or. findsp_status(i, k) == 8) then
+          first_bad = min(first_bad, (k - 1)*iend + i)
+        end if
+      end do
+    end do
+    if (first_bad /= huge(1)) then
+      k = (first_bad - 1)/iend + 1
+      i = first_bad - (k - 1)*iend
+      !$acc update self(findsp_status(i:i, k:k), t0_in(i:i, k:k), qv0_in(i:i, k:k), &
+      !$acc             p0_in(i:i, k:k), tw0_in(i:i, k:k), qw0_in(i:i, k:k))
+      errflg = 1
+      if (findsp_status(i, k) == 2) then
+        write(errmsg,*) 'wv_saturation::FINDSP -- not converging at i = ', i, &
+             '; t, q, p ', t0_in(i, k), qv0_in(i, k), p0_in(i, k), '; tsp, qsp ', &
+             tw0_in(i, k), qw0_in(i, k)
+      else
+        write(errmsg,*) 'wv_saturation::FINDSP -- enthalpy is not conserved at i = ', i, &
+             '; t, q, p ', t0_in(i, k), qv0_in(i, k), p0_in(i, k), '; tsp, qsp ', &
+             tw0_in(i, k), qw0_in(i, k)
+      end if
+    end if
 
-    ufrcinvbase_out(:iend) = 0.0_kind_phys
-    ufrclcl_out(:iend) = 0.0_kind_phys
-    winvbase_out(:iend) = 0.0_kind_phys
-    wlcl_out(:iend) = 0.0_kind_phys
-    plcl_out(:iend) = 0.0_kind_phys
-    pinv_out(:iend) = 0.0_kind_phys
-    plfc_out(:iend) = 0.0_kind_phys
-    pbup_out(:iend) = 0.0_kind_phys
-    ppen_out(:iend) = 0.0_kind_phys
-    qtsrc_out(:iend) = 0.0_kind_phys
-    thlsrc_out(:iend) = 0.0_kind_phys
-    thvlsrc_out(:iend) = 0.0_kind_phys
-    emfkbup_out(:iend) = 0.0_kind_phys
-    cbmflimit_out(:iend) = 0.0_kind_phys
-    tkeavg_out(:iend) = 0.0_kind_phys
-    zinv_out(:iend) = 0.0_kind_phys
-    rcwp_out(:iend) = 0.0_kind_phys
-    rlwp_out(:iend) = 0.0_kind_phys
-    riwp_out(:iend) = 0.0_kind_phys
+    mu_err = 0
 
-    wu_out(:iend, :mkx+1) = 0.0_kind_phys
-    qtu_out(:iend, :mkx+1) = 0.0_kind_phys
-    thlu_out(:iend, :mkx+1) = 0.0_kind_phys
-    thvu_out(:iend, :mkx+1) = 0.0_kind_phys
-    uu_out(:iend, :mkx+1) = 0.0_kind_phys
-    vu_out(:iend, :mkx+1) = 0.0_kind_phys
-    qtu_emf_out(:iend, :mkx+1) = 0.0_kind_phys
-    thlu_emf_out(:iend, :mkx+1) = 0.0_kind_phys
-    uu_emf_out(:iend, :mkx+1) = 0.0_kind_phys
-    vu_emf_out(:iend, :mkx+1) = 0.0_kind_phys
-    uemf_out(:iend, :mkx+1) = 0.0_kind_phys
-
-    dwten_out(:iend, :mkx) = 0.0_kind_phys
-    diten_out(:iend, :mkx) = 0.0_kind_phys
-    flxrain_out(:iend, :mkx+1) = 0.0_kind_phys
-    flxsnow_out(:iend, :mkx+1) = 0.0_kind_phys
-    ntraprd_out(:iend, :mkx) = 0.0_kind_phys
-    ntsnprd_out(:iend, :mkx) = 0.0_kind_phys
-
-    excessu_arr_out(:iend, :mkx) = 0.0_kind_phys
-    excess0_arr_out(:iend, :mkx) = 0.0_kind_phys
-    xc_arr_out(:iend, :mkx) = 0.0_kind_phys
-    aquad_arr_out(:iend, :mkx) = 0.0_kind_phys
-    bquad_arr_out(:iend, :mkx) = 0.0_kind_phys
-    cquad_arr_out(:iend, :mkx) = 0.0_kind_phys
-    bogbot_arr_out(:iend, :mkx) = 0.0_kind_phys
-    bogtop_arr_out(:iend, :mkx) = 0.0_kind_phys
-
-    exit_UWCu(:iend) = 0.0_kind_phys
-    exit_conden(:iend) = 0.0_kind_phys
-    exit_klclmkx(:iend) = 0.0_kind_phys
-    exit_klfcmkx(:iend) = 0.0_kind_phys
-    exit_ufrc(:iend) = 0.0_kind_phys
-    exit_wtw(:iend) = 0.0_kind_phys
-    exit_drycore(:iend) = 0.0_kind_phys
-    exit_wu(:iend) = 0.0_kind_phys
-    exit_cufilter(:iend) = 0.0_kind_phys
-    exit_kinv1(:iend) = 0.0_kind_phys
-    exit_rei(:iend) = 0.0_kind_phys
-
-    limit_shcu(:iend) = 0.0_kind_phys
-    limit_negcon(:iend) = 0.0_kind_phys
-    limit_ufrc(:iend) = 0.0_kind_phys
-    limit_ppen(:iend) = 0.0_kind_phys
-    limit_emf(:iend) = 0.0_kind_phys
-    limit_cinlcl(:iend) = 0.0_kind_phys
-    limit_cin(:iend) = 0.0_kind_phys
-    limit_cbmf(:iend) = 0.0_kind_phys
-    limit_rei(:iend) = 0.0_kind_phys
-
-    ind_delcin(:iend) = 0.0_kind_phys
+    if (errflg == 0) then
 
     !--------------------------------------------------------------!
     ! Start the column i loop where i is a horizontal column index !
     !--------------------------------------------------------------!
 
-    ! Compute wet-bulb temperature and specific humidity
-    ! for treating evaporation of precipitation.
 
-    ! "True" means ice will be taken into account
-    do k = 1, mkx
-      call findsp_vc(qv0_in(:iend, k), t0_in(:iend, k), p0_in(:iend, k), .true., &
-                     tw0_in(:iend, k), qw0_in(:iend, k), errmsg, errflg)
-      if (errflg /= 0) return
-    end do
-
+    ! One thread per column; the 178 per-column work arrays are private
+    ! (one copy per thread, allocated once per launch by the runtime), and
+    ! so is every local scalar the loop writes (nvfortran's automatic
+    ! privatization does not cover scalars passed by reference).
+    !$acc parallel loop gang vector default(present) reduction(max:mu_err) &
+    !$acc   private(ps0, zs0, p0, z0, dp0, dpdry0, u0, v0, tke, qv0, ql0, qi0, t0, s0, tr0, &
+    !$acc     qt0, thl0, thvl0, ssqt0, ssthl0, ssu0, ssv0, thv0bot, thv0top, thvl0bot, &
+    !$acc     thvl0top, exn0, exns0, sstr0, qv0_star, ql0_star, qi0_star, s0_star, umf, emf, &
+    !$acc     qvten, qlten, qiten, sten, uten, vten, qrten, qsten, evapc, slflx, qtflx, uflx, &
+    !$acc     vflx, cufrc, qcu, qlu, qiu, dwten, diten, fer, fdr, uf, vf, qc, qc_l, qc_i, &
+    !$acc     qtten, slten, ufrc, trten, trflx, trflx_d, trflx_u, uemf, comsub, qlten_sink, &
+    !$acc     qiten_sink, nlten_sink, niten_sink, wu, thlu, qtu, uu, vu, thvu, rei, tru, &
+    !$acc     thlu_emf, qtu_emf, uu_emf, vu_emf, tru_emf, flxrain, flxsnow, ntraprd, ntsnprd, &
+    !$acc     trsrc, tre, xflx, wu_s, qtu_s, thlu_s, thvu_s, uu_s, vu_s, qtu_emf_s, &
+    !$acc     thlu_emf_s, uu_emf_s, vu_emf_s, uemf_s, dwten_s, diten_s, flxrain_s, flxsnow_s, &
+    !$acc     ntraprd_s, ntsnprd_s, excessu_arr, excessu_arr_s, excess0_arr, excess0_arr_s, &
+    !$acc     xc_arr, xc_arr_s, aquad_arr, aquad_arr_s, bquad_arr, bquad_arr_s, cquad_arr, &
+    !$acc     cquad_arr_s, bogbot_arr, bogbot_arr_s, bogtop_arr, bogtop_arr_s, qv0_s, ql0_s, &
+    !$acc     qi0_s, s0_s, t0_s, qvten_s, qlten_s, qiten_s, qrten_s, qsten_s, sten_s, evapc_s, &
+    !$acc     uten_s, vten_s, cufrc_s, qcu_s, qlu_s, qiu_s, fer_s, fdr_s, qc_s, qtten_s, &
+    !$acc     slten_s, umf_s, slflx_s, qtflx_s, ufrc_s, uflx_s, vflx_s, trten_s, qv0_o, ql0_o, &
+    !$acc     qi0_o, t0_o, s0_o, u0_o, v0_o, qt0_o, thl0_o, thvl0_o, thv0bot_o, thv0top_o, &
+    !$acc     thvl0bot_o, thvl0top_o, ssthl0_o, ssqt0_o, ssu0_o, ssv0_o, tr0_o, sstr0_o, &
+    !$acc     trsrc_o, pblh, cush, precip, snow, qc_lm, qc_im, nc_lm, nc_im, ql_emf_kbup, &
+    !$acc     qi_emf_kbup, nl_emf_kbup, ni_emf_kbup, qlten_det, qiten_det, rliq, cnt, cnb, &
+    !$acc     trmin, pdelx, dum, thlten_sub, qtten_sub, qlten_sub, qiten_sub, nlten_sub, &
+    !$acc     niten_sub, thl_prog, qt_prog, snowmlt, subsat, evprain, evpsnow, evplimit, &
+    !$acc     evplimit_rain, evplimit_snow, evpint_rain, evpint_snow, kk, k, m, kp1, km1, &
+    !$acc     iter_scaleh, iter_xc, id_check, status, klcl, kinv, krel, klfc, kbup, kpen, &
+    !$acc     id_exit, forcedCu, thlsrc, qtsrc, usrc, vsrc, thvlsrc, uplus, vplus, plcl, plfc, &
+    !$acc     prel, wrel, ee2, ud2, wtw, wtwb, xc, cldhgt, scaleh, tscaleh, cridis, sigmaw, &
+    !$acc     tkeavg, dpsum, dpi, thvlmin, thlxsat, qtxsat, thvxsat, x_cu, x_en, thv_x0, &
+    !$acc     thv_x1, thj, qvj, qlj, qij, thvj, thv0j, rho0j, rhos0j, qse, cin, cinlcl, pe, &
+    !$acc     dpe, exne, thvebot, thle, qte, ue, ve, thlue, qtue, wue, mu, mumin0, mumin2, &
+    !$acc     mulcl, mulclstar, cbmf, wcrit, winv, wlcl, ufrcinv, ufrclcl, exql, exqi, ppen, &
+    !$acc     thl0top, thl0bot, qt0bot, qt0top, thvubot, thvutop, thlu_top, qtu_top, qlu_mid, &
+    !$acc     qiu_mid, exntop, thl0lcl, qt0lcl, thv0lcl, thv0rel, rho0inv, autodet, aquad, &
+    !$acc     bquad, cquad, xc1, xc2, excessu, excess0, xsat, xs1, xs2, bogbot, bogtop, &
+    !$acc     delbog, drage, expfac, rcwp, rlwp, riwp, qcubelow, qlubelow, qiubelow, rainflx, &
+    !$acc     snowflx, es, qs, qsat_arg, xsrc, xmean, xtop, xbot, tmp1, tmp2, ufrcinvbase_s, &
+    !$acc     ufrclcl_s, winvbase_s, wlcl_s, plcl_s, pinv_s, plfc_s, qtsrc_s, thlsrc_s, &
+    !$acc     thvlsrc_s, emfkbup_s, cinlcl_s, pbup_s, ppen_s, cbmflimit_s, tkeavg_s, zinv_s, &
+    !$acc     rcwp_s, rlwp_s, riwp_s, ufrcinvbase, winvbase, cbmflimit, cush_s, precip_s, &
+    !$acc     snow_s, cin_s, rliq_s, cbmf_s, cnt_s, cnb_s, cin_i, cin_f, del_CIN, ke, alpha, &
+    !$acc     cinlcl_i, iter, tkeavg_o, thvlmin_o, qtsrc_o, thvlsrc_o, thlsrc_o, usrc_o, &
+    !$acc     vsrc_o, plcl_o, plfc_o, thv0lcl_o, kinv_o, klcl_o, klfc_o, const_is_wet)
     column_loop: do i = 1, iend
       id_exit = .false.
+
+      ! Outputs of this column (zero unless convection is active)
+      umf_out(i, 0:mkx) = 0.0_kind_phys
+      slflx_out(i, 0:mkx) = 0.0_kind_phys
+      qtflx_out(i, 0:mkx) = 0.0_kind_phys
+      flxprc1_out(i, 0:mkx) = 0.0_kind_phys
+      flxsnow1_out(i, 0:mkx) = 0.0_kind_phys
+      qvten_out(i, :mkx) = 0.0_kind_phys
+      qlten_out(i, :mkx) = 0.0_kind_phys
+      qiten_out(i, :mkx) = 0.0_kind_phys
+      sten_out(i, :mkx) = 0.0_kind_phys
+      uten_out(i, :mkx) = 0.0_kind_phys
+      vten_out(i, :mkx) = 0.0_kind_phys
+      qrten_out(i, :mkx) = 0.0_kind_phys
+      qsten_out(i, :mkx) = 0.0_kind_phys
+      precip_out(i) = 0.0_kind_phys
+      snow_out(i) = 0.0_kind_phys
+      evapc_out(i, :mkx) = 0.0_kind_phys
+      cufrc_out(i, :mkx) = 0.0_kind_phys
+      qcu_out(i, :mkx) = 0.0_kind_phys
+      qlu_out(i, :mkx) = 0.0_kind_phys
+      qiu_out(i, :mkx) = 0.0_kind_phys
+      fer_out(i, :mkx) = 0.0_kind_phys
+      fdr_out(i, :mkx) = 0.0_kind_phys
+      cinh_out(i) = -1.0_kind_phys
+      cinlclh_out(i) = -1.0_kind_phys
+      cbmf_out(i) = 0.0_kind_phys
+      qc_out(i, :mkx) = 0.0_kind_phys
+      rliq_out(i) = 0.0_kind_phys
+      cnt_out(i) = mkx
+      cnb_out(i) = 0
+      qtten_out(i, :mkx) = 0.0_kind_phys
+      slten_out(i, :mkx) = 0.0_kind_phys
+      ufrc_out(i, :mkx+1) = 0.0_kind_phys
+      uflx_out(i, :mkx+1) = 0.0_kind_phys
+      vflx_out(i, :mkx+1) = 0.0_kind_phys
+      trten_out(i, :mkx, :ncnst) = 0.0_kind_phys
+      ufrcinvbase_out(i) = 0.0_kind_phys
+      ufrclcl_out(i) = 0.0_kind_phys
+      winvbase_out(i) = 0.0_kind_phys
+      wlcl_out(i) = 0.0_kind_phys
+      plcl_out(i) = 0.0_kind_phys
+      pinv_out(i) = 0.0_kind_phys
+      plfc_out(i) = 0.0_kind_phys
+      pbup_out(i) = 0.0_kind_phys
+      ppen_out(i) = 0.0_kind_phys
+      qtsrc_out(i) = 0.0_kind_phys
+      thlsrc_out(i) = 0.0_kind_phys
+      thvlsrc_out(i) = 0.0_kind_phys
+      emfkbup_out(i) = 0.0_kind_phys
+      cbmflimit_out(i) = 0.0_kind_phys
+      tkeavg_out(i) = 0.0_kind_phys
+      zinv_out(i) = 0.0_kind_phys
+      rcwp_out(i) = 0.0_kind_phys
+      rlwp_out(i) = 0.0_kind_phys
+      riwp_out(i) = 0.0_kind_phys
+      wu_out(i, :mkx+1) = 0.0_kind_phys
+      qtu_out(i, :mkx+1) = 0.0_kind_phys
+      thlu_out(i, :mkx+1) = 0.0_kind_phys
+      thvu_out(i, :mkx+1) = 0.0_kind_phys
+      uu_out(i, :mkx+1) = 0.0_kind_phys
+      vu_out(i, :mkx+1) = 0.0_kind_phys
+      qtu_emf_out(i, :mkx+1) = 0.0_kind_phys
+      thlu_emf_out(i, :mkx+1) = 0.0_kind_phys
+      uu_emf_out(i, :mkx+1) = 0.0_kind_phys
+      vu_emf_out(i, :mkx+1) = 0.0_kind_phys
+      uemf_out(i, :mkx+1) = 0.0_kind_phys
+      dwten_out(i, :mkx) = 0.0_kind_phys
+      diten_out(i, :mkx) = 0.0_kind_phys
+      flxrain_out(i, :mkx+1) = 0.0_kind_phys
+      flxsnow_out(i, :mkx+1) = 0.0_kind_phys
+      ntraprd_out(i, :mkx) = 0.0_kind_phys
+      ntsnprd_out(i, :mkx) = 0.0_kind_phys
+      excessu_arr_out(i, :mkx) = 0.0_kind_phys
+      excess0_arr_out(i, :mkx) = 0.0_kind_phys
+      xc_arr_out(i, :mkx) = 0.0_kind_phys
+      aquad_arr_out(i, :mkx) = 0.0_kind_phys
+      bquad_arr_out(i, :mkx) = 0.0_kind_phys
+      cquad_arr_out(i, :mkx) = 0.0_kind_phys
+      bogbot_arr_out(i, :mkx) = 0.0_kind_phys
+      bogtop_arr_out(i, :mkx) = 0.0_kind_phys
+      exit_UWCu(i) = 0.0_kind_phys
+      exit_conden(i) = 0.0_kind_phys
+      exit_klclmkx(i) = 0.0_kind_phys
+      exit_klfcmkx(i) = 0.0_kind_phys
+      exit_ufrc(i) = 0.0_kind_phys
+      exit_wtw(i) = 0.0_kind_phys
+      exit_drycore(i) = 0.0_kind_phys
+      exit_wu(i) = 0.0_kind_phys
+      exit_cufilter(i) = 0.0_kind_phys
+      exit_kinv1(i) = 0.0_kind_phys
+      exit_rei(i) = 0.0_kind_phys
+      limit_shcu(i) = 0.0_kind_phys
+      limit_negcon(i) = 0.0_kind_phys
+      limit_ufrc(i) = 0.0_kind_phys
+      limit_ppen(i) = 0.0_kind_phys
+      limit_emf(i) = 0.0_kind_phys
+      limit_cinlcl(i) = 0.0_kind_phys
+      limit_cin(i) = 0.0_kind_phys
+      limit_cbmf(i) = 0.0_kind_phys
+      limit_rei(i) = 0.0_kind_phys
+      ind_delcin(i) = 0.0_kind_phys
 
       ! -------------------------------------------- !
       ! Define 1D input variables at each grid point !
@@ -1328,6 +1482,7 @@ contains
       tke(0:mkx) = tke_in(i, 0:mkx)
       pblh = pblh_in(i)
       cush = cush_inout(i)
+      !$acc loop seq
       do m = 1, ncnst
         tr0(:mkx, m) = tr0_in(i, :mkx, m)
       end do
@@ -1348,12 +1503,13 @@ contains
       !----- 2. Compute slopes of environmental variables in each layer
       !         Dimension of ssthl0(:mkx) is implicit.
 
-      ssthl0 = slope(mkx, thl0, p0)
-      ssqt0 = slope(mkx, qt0, p0)
-      ssu0 = slope(mkx, u0, p0)
-      ssv0 = slope(mkx, v0, p0)
+      call slope(mkx, thl0, p0, ssthl0)
+      call slope(mkx, qt0, p0, ssqt0)
+      call slope(mkx, u0, p0, ssu0)
+      call slope(mkx, v0, p0, ssv0)
+      !$acc loop seq
       do m = 1, ncnst
-        sstr0(:mkx, m) = slope(mkx, tr0(:mkx, m), p0)
+        call slope(mkx, tr0(1, m), p0, sstr0(1, m))
       end do
 
       !----- 3. Compute "thv0" and "thvl0" at the top/bottom interfaces in each layer
@@ -1408,6 +1564,7 @@ contains
       thvl0top_o(:mkx) = thvl0top(:mkx)
       ssu0_o(:mkx) = ssu0(:mkx)
       ssv0_o(:mkx) = ssv0(:mkx)
+      !$acc loop seq
       do m = 1, ncnst
         tr0_o(:mkx, m) = tr0(:mkx, m)
         sstr0_o(:mkx, m) = sstr0(:mkx, m)
@@ -1486,6 +1643,7 @@ contains
       nlten_sink(:mkx) = 0.0_kind_phys
       niten_sink(:mkx) = 0.0_kind_phys
 
+      !$acc loop seq
       do m = 1, ncnst
         trflx(0:mkx, m) = 0.0_kind_phys
         trten(:mkx, m) = 0.0_kind_phys
@@ -1569,18 +1727,24 @@ contains
         dpsum = 0._kind_phys
         tkeavg = 0._kind_phys
         thvlmin = 1000._kind_phys
-        do k = 0, kinv - 1   ! Here, 'k' is an interfacial layer index.
-          if (k == 0) then
-            dpi = ps0(0) - p0(1)
-          elseif (k == (kinv - 1)) then
-            dpi = p0(kinv - 1) - ps0(kinv - 1)
-          else
-            dpi = p0(k) - p0(k + 1)
-          end if
+        ! GPU: the interfaces k = 0 and k = kinv - 1 are peeled off the loop
+        ! (formerly 'do k = 0, kinv - 1' with tests on k, which nvfortran 25.9
+        ! -O device code evaluated as if k were always 0). Same operations in
+        ! the same order; kinv >= 2 here. 'k' is an interfacial layer index.
+        dpi = ps0(0) - p0(1)                   ! k = 0
+        dpsum = dpsum + dpi
+        tkeavg = tkeavg + dpi*tke(0)
+        !$acc loop seq
+        do k = 1, kinv - 2
+          dpi = p0(k) - p0(k + 1)
           dpsum = dpsum + dpi
           tkeavg = tkeavg + dpi*tke(k)
-          if (k /= 0) thvlmin = min(thvlmin, min(thvl0bot(k), thvl0top(k)))
+          thvlmin = min(thvlmin, min(thvl0bot(k), thvl0top(k)))
         end do
+        dpi = p0(kinv - 1) - ps0(kinv - 1)     ! k = kinv - 1
+        dpsum = dpsum + dpi
+        tkeavg = tkeavg + dpi*tke(kinv - 1)
+        thvlmin = min(thvlmin, min(thvl0bot(kinv - 1), thvl0top(kinv - 1)))
         tkeavg = tkeavg/dpsum
 
         ! ------------------------------------------------------------------ !
@@ -1596,6 +1760,7 @@ contains
         thlsrc = thvlsrc/(1._kind_phys + zvir*qtsrc)
         usrc = u0(kinv - 1) + ssu0(kinv - 1)*(ps0(kinv - 1) - p0(kinv - 1))
         vsrc = v0(kinv - 1) + ssv0(kinv - 1)*(ps0(kinv - 1) - p0(kinv - 1))
+        !$acc loop seq
         do m = 1, ncnst
           trsrc(m) = tr0(1, m)
         end do
@@ -1790,6 +1955,7 @@ contains
           usrc_o = usrc
           vsrc_o = vsrc
           thv0lcl_o = thv0lcl
+          !$acc loop seq
           do m = 1, ncnst
             trsrc_o(m) = trsrc(m)
           end do
@@ -1856,6 +2022,7 @@ contains
             usrc = usrc_o
             vsrc = vsrc_o
             thv0lcl = thv0lcl_o
+            !$acc loop seq
             do m = 1, ncnst
               trsrc(m) = trsrc_o(m)
             end do
@@ -1878,6 +2045,7 @@ contains
             thvl0top(:mkx) = thvl0top_o(:mkx)
             ssu0(:mkx) = ssu0_o(:mkx)
             ssv0(:mkx) = ssv0_o(:mkx)
+            !$acc loop seq
             do m = 1, ncnst
               tr0(:mkx, m) = tr0_o(:mkx, m)
               sstr0(:mkx, m) = sstr0_o(:mkx, m)
@@ -1935,6 +2103,7 @@ contains
             uu_emf(0:mkx) = 0.0_kind_phys
             vu_emf(0:mkx) = 0.0_kind_phys
 
+            !$acc loop seq
             do m = 1, ncnst
               trflx(0:mkx, m) = 0.0_kind_phys
               trten(:mkx, m) = 0.0_kind_phys
@@ -1997,6 +2166,7 @@ contains
             rliq_out(i) = rliq_s
             cnt_out(i) = cnt_s
             cnb_out(i) = cnb_s
+            !$acc loop seq
             do m = 1, ncnst
               trten_out(i, :mkx, m) = trten_s(:mkx, m)
             end do
@@ -2155,7 +2325,7 @@ contains
 
         wcrit = sqrt(2._kind_phys*cin*rbuoy)
         sigmaw = sqrt(rkfre*tkeavg + epsvarw)
-        mu = wcrit/sigmaw/1.4142_kind_phys
+        mu = wcrit/(sigmaw*1.4142_kind_phys)
         if (mu >= 3._kind_phys) then
           ! write(iulog,*) 'mu >= 3'
           id_exit = .true.
@@ -2164,19 +2334,18 @@ contains
         rho0inv = ps0(kinv - 1)/(r*thv0top(kinv - 1)*exns0(kinv - 1))
         cbmf = (rho0inv*sigmaw/2.5066_kind_phys)*exp(-mu**2)
         ! 1. 'cbmf' constraint
-        cbmflimit = 0.9_kind_phys*dp0(kinv - 1)/g/dt
+        cbmflimit = 0.9_kind_phys*dp0(kinv - 1)/(g*dt)
         mumin0 = 0._kind_phys
-        if (cbmf > cbmflimit) mumin0 = sqrt(-log(2.5066_kind_phys*cbmflimit/rho0inv/sigmaw))
+        if (cbmf > cbmflimit) mumin0 = sqrt(-log(2.5066_kind_phys*cbmflimit/(rho0inv*sigmaw)))
         ! 2. 'ufrcinv' constraint
         mu = max(max(mu, mumin0), mumin1)
         ! 3. 'ufrclcl' constraint
-        mulcl = sqrt(2._kind_phys*cinlcl*rbuoy)/1.4142_kind_phys/sigmaw
+        mulcl = sqrt(2._kind_phys*cinlcl*rbuoy)/(1.4142_kind_phys*sigmaw)
        mulclstar = sqrt(max(0._kind_phys,2._kind_phys*(exp(-mu**2)/2.5066_kind_phys)**2*(1._kind_phys/erfc(mu)**2-0.25_kind_phys/rmaxfrac**2)))
         if (mulcl > 1.e-8_kind_phys .and. mulcl > mulclstar) then
           mumin2 = compute_mumin2(mulcl, rmaxfrac, mu)
           if (mu > mumin2) then
-            errmsg = 'Critical error in mu calculation in UW_ShCu'
-            errflg = 1
+            mu_err = 1   ! reported after the column loop
           end if
           mu = max(mu, mumin2)
           if (mu == mumin2) limit_ufrc(i) = 1._kind_phys
@@ -2192,7 +2361,7 @@ contains
 
         cbmf = (rho0inv*sigmaw/2.5066_kind_phys)*exp(-mu**2)
         winv = sigmaw*(2._kind_phys/2.5066_kind_phys)*exp(-mu**2)/erfc(mu)
-        ufrcinv = cbmf/winv/rho0inv
+        ufrcinv = cbmf/(winv*rho0inv)
 
         ! ------------------------------------------------------------------- !
         ! Calculate ['ufrclcl','wlcl'] at the LCL. When LCL is below PBL top, !
@@ -2213,7 +2382,7 @@ contains
           go to 333
         end if
         wlcl = sqrt(wtw)
-        ufrclcl = cbmf/wlcl/rho0inv
+        ufrclcl = cbmf/(wlcl*rho0inv)
         wrel = wlcl
         if (ufrclcl <= 0.0001_kind_phys) then
           ! write(iulog,*) 'ufrclcl <= 0.0001'
@@ -2270,6 +2439,7 @@ contains
           uplus = PGFc*ssu0(kinv)*(prel - ps0(kinv - 1))
           vplus = PGFc*ssv0(kinv)*(prel - ps0(kinv - 1))
         else
+          !$acc loop seq
           do k = kinv, max(krel - 1, kinv)
             uplus = uplus + PGFc*ssu0(k)*(ps0(k) - ps0(k - 1))
             vplus = vplus + PGFc*ssv0(k)*(ps0(k) - ps0(k - 1))
@@ -2280,6 +2450,7 @@ contains
         uu(krel - 1) = usrc + uplus
         vu(krel - 1) = vsrc + vplus
 
+        !$acc loop seq
         do m = 1, ncnst
           tru(krel - 1, m) = trsrc(m)
         end do
@@ -2299,6 +2470,7 @@ contains
         qte = qt0(krel) + ssqt0(krel)*(pe - p0(krel))
         ue = u0(krel) + ssu0(krel)*(pe - p0(krel))
         ve = v0(krel) + ssv0(krel)*(pe - p0(krel))
+        !$acc loop seq
         do m = 1, ncnst
           tre(m) = tr0(krel, m) + sstr0(krel, m)*(pe - p0(krel))
         end do
@@ -2422,6 +2594,7 @@ contains
           qte = qt0(krel) + ssqt0(krel)*(pe - p0(krel))
           ue = u0(krel) + ssu0(krel)*(pe - p0(krel))
           ve = v0(krel) + ssv0(krel)*(pe - p0(krel))
+          !$acc loop seq
           do m = 1, ncnst
             tre(m) = tr0(krel, m) + sstr0(krel, m)*(pe - p0(krel))
           end do
@@ -2493,7 +2666,7 @@ contains
                 exql = ((qlj + qij) - criqc)*qlj/(qlj + qij)
                 exqi = ((qlj + qij) - criqc)*qij/(qlj + qij)
                 qtue = qtue - exql - exqi
-                thlue = thlue + (xlv/cp/exne)*exql + (xls/cp/exne)*exqi
+                thlue = thlue + (xlv/(cp*exne))*exql + (xls/(cp*exne))*exqi
               end if
               call conden(pe, thlue, qtue, thj, qvj, qlj, qij, qse, id_check)
               if (id_check == 1) then
@@ -2565,6 +2738,7 @@ contains
                 ! -------------------------------------------------- !
                 ! kk=1 : Cumulus Segment, kk=2 : Environment Segment !
                 ! -------------------------------------------------- !
+                !$acc loop seq
                 do kk = 1, 2
                   if (kk == 1) then
                     thv_x0 = thvj; 
@@ -2615,10 +2789,10 @@ contains
               ee2 = xc**2
               ud2 = 1._kind_phys - 2._kind_phys*xc + xc**2
               ! rei(k) = ( rkm / scaleh / g / rho0j )        ! Default.
-              rei(k) = (0.5_kind_phys*rkm/z0(k)/g/rho0j) ! Alternative.
+              rei(k) = (0.5_kind_phys*rkm/(z0(k)*g*rho0j)) ! Alternative.
 
               if( xc > 0.5_kind_phys ) then
-                rei(k) = min(rei(k),0.9_kind_phys*log(dp0(k)/g/dt/umf(km1) + 1._kind_phys)/dpe/(2._kind_phys*xc-1._kind_phys))
+                rei(k) = min(rei(k),0.9_kind_phys*log(dp0(k)/(g*dt*umf(km1)) + 1._kind_phys)/dpe/(2._kind_phys*xc-1._kind_phys))
               end if
 
               fer(k) = rei(k)*ee2
@@ -2648,6 +2822,7 @@ contains
                 qtu(k) = qtu(km1) + (qte + ssqt0(k)*dpe/2._kind_phys - qtu(km1))*fer(k)*dpe
                 uu(k) = uu(km1) + (ue + ssu0(k)*dpe/2._kind_phys - uu(km1))*fer(k)*dpe - PGFc*ssu0(k)*dpe
                 vu(k) = vu(km1) + (ve + ssv0(k)*dpe/2._kind_phys - vu(km1))*fer(k)*dpe - PGFc*ssv0(k)*dpe
+                !$acc loop seq
                 do m = 1, ncnst
                   tru(k, m) = tru(km1, m) + (tre(m) + sstr0(k, m)*dpe/2._kind_phys - tru(km1, m))*fer(k)*dpe
                 end do
@@ -2660,6 +2835,7 @@ contains
                         (ue + ssu0(k)*dpe/2._kind_phys - uu(km1) + (1._kind_phys - PGFc)*ssu0(k)/fer(k))*exp(-fer(k)*dpe)
                 vu(k) = (ve + (1._kind_phys - PGFc)*ssv0(k)/fer(k) - ssv0(k)*dpe/2._kind_phys) - &
                         (ve + ssv0(k)*dpe/2._kind_phys - vu(km1) + (1._kind_phys - PGFc)*ssv0(k)/fer(k))*exp(-fer(k)*dpe)
+                !$acc loop seq
                 do m = 1, ncnst
                   tru(k, m) = (tre(m) + sstr0(k, m)/fer(k) - sstr0(k, m)*dpe/2._kind_phys) - &
                               (tre(m) + sstr0(k, m)*dpe/2._kind_phys - tru(km1, m) + sstr0(k, m)/fer(k))*exp(-fer(k)*dpe)
@@ -2707,7 +2883,7 @@ contains
                 ! not a regular convective'detrainment'.                           !
                 ! ---------------------------------------------------------------- !
                 qtu(k) = qtu(k) - exql - exqi
-                thlu(k) = thlu(k) + (xlv/cp/exns0(k))*exql + (xls/cp/exns0(k))*exqi
+                thlu(k) = thlu(k) + (xlv/(cp*exns0(k)))*exql + (xls/(cp*exns0(k)))*exqi
                 ! ---------------------------------------------------------------- !
                 ! Expelled cloud condensate into the environment from the updraft. !
                 ! After all the calculation later, 'dwten' and 'diten' will have a !
@@ -2797,7 +2973,7 @@ contains
 
             if (use_self_detrain) then
               autodet = min(0.5_kind_phys*g*(bogbot + bogtop)/(max(wtw, 0._kind_phys) + 1.e-4_kind_phys), 0._kind_phys)
-              umf(k) = umf(k)*exp(0.637_kind_phys*(dpe/rho0j/g)*autodet)
+              umf(k) = umf(k)*exp(0.637_kind_phys*(dpe/(rho0j*g))*autodet)
             end if
             if (umf(k) == 0._kind_phys) wtw = -1._kind_phys
 
@@ -2886,6 +3062,7 @@ contains
             qte = qt0(k + 1)
             ue = u0(k + 1)
             ve = v0(k + 1)
+            !$acc loop seq
             do m = 1, ncnst
               tre(m) = tr0(k + 1, m)
             end do
@@ -2988,7 +3165,7 @@ contains
             dwten(kpen) = ((qlj + qij) - criqc)*qlj/(qlj + qij)
             diten(kpen) = ((qlj + qij) - criqc)*qij/(qlj + qij)
             qtu_top = qtu_top - dwten(kpen) - diten(kpen)
-            thlu_top = thlu_top + (xlv/cp/exntop)*dwten(kpen) + (xls/cp/exntop)*diten(kpen)
+            thlu_top = thlu_top + (xlv/(cp*exntop))*dwten(kpen) + (xls/(cp*exntop))*diten(kpen)
           else
             dwten(kpen) = 0._kind_phys
             diten(kpen) = 0._kind_phys
@@ -2999,7 +3176,7 @@ contains
           ! ----------------------------------------------------------------------- !
 
           rhos0j = ps0(kpen - 1)/(r*0.5_kind_phys*(thv0bot(kpen) + thv0top(kpen - 1))*exns0(kpen - 1))
-          cush = zs0(kpen - 1) - ppen/rhos0j/g
+          cush = zs0(kpen - 1) - ppen/(rhos0j*g)
           scaleh = cush
 
         end do   ! End of 'iter_scaleh' loop.
@@ -3105,16 +3282,19 @@ contains
         ! free air at interfaces of 'kbup <= k < kpen - 1'                       !
         ! ---------------------------------------------------------------------- !
 
+        !$acc loop seq
         do k = 0, mkx
           thlu_emf(k) = thlu(k)
           qtu_emf(k) = qtu(k)
           uu_emf(k) = uu(k)
           vu_emf(k) = vu(k)
+          !$acc loop seq
           do m = 1, ncnst
             tru_emf(k, m) = tru(k, m)
           end do
         end do
 
+        !$acc loop seq
         do k = kpen - 1, kbup, -1  ! Here, 'k' is an interface index at which
           ! penetrative entrainment fluxes are calculated.
 
@@ -3147,13 +3327,14 @@ contains
             ! -------------------------------------------------------------------- !
 
             if ((umf(k)*ppen*rei(kpen)*rpen) < -0.1_kind_phys*rhos0j) limit_emf(i) = 1._kind_phys
-            if ((umf(k)*ppen*rei(kpen)*rpen) < -0.9_kind_phys*dp0(kpen)/g/dt) limit_emf(i) = 1._kind_phys
+            if ((umf(k)*ppen*rei(kpen)*rpen) < -0.9_kind_phys*dp0(kpen)/(g*dt)) limit_emf(i) = 1._kind_phys
 
-            emf(k) = max(max(umf(k)*ppen*rei(kpen)*rpen, -0.1_kind_phys*rhos0j), -0.9_kind_phys*dp0(kpen)/g/dt)
+            emf(k) = max(max(umf(k)*ppen*rei(kpen)*rpen, -0.1_kind_phys*rhos0j), -0.9_kind_phys*dp0(kpen)/(g*dt))
             thlu_emf(k) = thl0(kpen) + ssthl0(kpen)*(ps0(k) - p0(kpen))
             qtu_emf(k) = qt0(kpen) + ssqt0(kpen)*(ps0(k) - p0(kpen))
             uu_emf(k) = u0(kpen) + ssu0(kpen)*(ps0(k) - p0(kpen))
             vu_emf(k) = v0(kpen) + ssv0(kpen)*(ps0(k) - p0(kpen))
+            !$acc loop seq
             do m = 1, ncnst
               tru_emf(k, m) = tr0(kpen, m) + sstr0(kpen, m)*(ps0(k) - p0(kpen))
             end do
@@ -3170,13 +3351,14 @@ contains
             if (use_cumpenent) then  ! Original Cumulative Penetrative Entrainment
 
               if ((emf(k + 1) - umf(k)*dp0(k + 1)*rei(k + 1)*rpen) < -0.1_kind_phys*rhos0j) limit_emf(i) = 1
-              if ((emf(k + 1) - umf(k)*dp0(k + 1)*rei(k + 1)*rpen) < -0.9_kind_phys*dp0(k + 1)/g/dt) limit_emf(i) = 1
-            emf(k) = max(max(emf(k + 1) - umf(k)*dp0(k + 1)*rei(k + 1)*rpen, -0.1_kind_phys*rhos0j), -0.9_kind_phys*dp0(k + 1)/g/dt)
+              if ((emf(k + 1) - umf(k)*dp0(k + 1)*rei(k + 1)*rpen) < -0.9_kind_phys*dp0(k + 1)/(g*dt)) limit_emf(i) = 1
+            emf(k) = max(max(emf(k + 1) - umf(k)*dp0(k + 1)*rei(k + 1)*rpen, -0.1_kind_phys*rhos0j), -0.9_kind_phys*dp0(k + 1)/(g*dt))
               if (abs(emf(k)) > abs(emf(k + 1))) then
                 thlu_emf(k) = (thlu_emf(k + 1)*emf(k + 1) + thl0(k + 1)*(emf(k) - emf(k + 1)))/emf(k)
                 qtu_emf(k) = (qtu_emf(k + 1)*emf(k + 1) + qt0(k + 1)*(emf(k) - emf(k + 1)))/emf(k)
                 uu_emf(k) = (uu_emf(k + 1)*emf(k + 1) + u0(k + 1)*(emf(k) - emf(k + 1)))/emf(k)
                 vu_emf(k) = (vu_emf(k + 1)*emf(k + 1) + v0(k + 1)*(emf(k) - emf(k + 1)))/emf(k)
+                !$acc loop seq
                 do m = 1, ncnst
                   tru_emf(k, m) = (tru_emf(k + 1, m)*emf(k + 1) + tr0(k + 1, m)*(emf(k) - emf(k + 1)))/emf(k)
                 end do
@@ -3185,6 +3367,7 @@ contains
                 qtu_emf(k) = qt0(k + 1)
                 uu_emf(k) = u0(k + 1)
                 vu_emf(k) = v0(k + 1)
+                !$acc loop seq
                 do m = 1, ncnst
                   tru_emf(k, m) = tr0(k + 1, m)
                 end do
@@ -3193,12 +3376,13 @@ contains
             else ! Alternative Non-Cumulative Penetrative Entrainment
 
               if ((-umf(k)*dp0(k + 1)*rei(k + 1)*rpen) < -0.1_kind_phys*rhos0j) limit_emf(i) = 1
-              if ((-umf(k)*dp0(k + 1)*rei(k + 1)*rpen) < -0.9_kind_phys*dp0(k + 1)/g/dt) limit_emf(i) = 1
-              emf(k) = max(max(-umf(k)*dp0(k + 1)*rei(k + 1)*rpen, -0.1_kind_phys*rhos0j), -0.9_kind_phys*dp0(k + 1)/g/dt)
+              if ((-umf(k)*dp0(k + 1)*rei(k + 1)*rpen) < -0.9_kind_phys*dp0(k + 1)/(g*dt)) limit_emf(i) = 1
+              emf(k) = max(max(-umf(k)*dp0(k + 1)*rei(k + 1)*rpen, -0.1_kind_phys*rhos0j), -0.9_kind_phys*dp0(k + 1)/(g*dt))
               thlu_emf(k) = thl0(k + 1)
               qtu_emf(k) = qt0(k + 1)
               uu_emf(k) = u0(k + 1)
               vu_emf(k) = v0(k + 1)
+              !$acc loop seq
               do m = 1, ncnst
                 tru_emf(k, m) = tr0(k + 1, m)
               end do
@@ -3309,36 +3493,37 @@ contains
         xmean = qt0(kinv)
         xtop = qt0(kinv + 1) + ssqt0(kinv + 1)*(ps0(kinv) - p0(kinv + 1))
         xbot = qt0(kinv - 1) + ssqt0(kinv - 1)*(ps0(kinv - 1) - p0(kinv - 1))
-        call fluxbelowinv(cbmf, ps0(0:mkx), mkx, kinv, dt, xsrc, xmean, xtop, xbot, xflx)
+        call fluxbelowinv(cbmf, ps0, mkx, kinv, dt, xsrc, xmean, xtop, xbot, xflx)
         qtflx(0:kinv - 1) = xflx(0:kinv - 1)
 
         xsrc = thlsrc
         xmean = thl0(kinv)
         xtop = thl0(kinv + 1) + ssthl0(kinv + 1)*(ps0(kinv) - p0(kinv + 1))
         xbot = thl0(kinv - 1) + ssthl0(kinv - 1)*(ps0(kinv - 1) - p0(kinv - 1))
-        call fluxbelowinv(cbmf, ps0(0:mkx), mkx, kinv, dt, xsrc, xmean, xtop, xbot, xflx)
+        call fluxbelowinv(cbmf, ps0, mkx, kinv, dt, xsrc, xmean, xtop, xbot, xflx)
         slflx(0:kinv - 1) = cp*exns0(0:kinv - 1)*xflx(0:kinv - 1)
 
         xsrc = usrc
         xmean = u0(kinv)
         xtop = u0(kinv + 1) + ssu0(kinv + 1)*(ps0(kinv) - p0(kinv + 1))
         xbot = u0(kinv - 1) + ssu0(kinv - 1)*(ps0(kinv - 1) - p0(kinv - 1))
-        call fluxbelowinv(cbmf, ps0(0:mkx), mkx, kinv, dt, xsrc, xmean, xtop, xbot, xflx)
+        call fluxbelowinv(cbmf, ps0, mkx, kinv, dt, xsrc, xmean, xtop, xbot, xflx)
         uflx(0:kinv - 1) = xflx(0:kinv - 1)
 
         xsrc = vsrc
         xmean = v0(kinv)
         xtop = v0(kinv + 1) + ssv0(kinv + 1)*(ps0(kinv) - p0(kinv + 1))
         xbot = v0(kinv - 1) + ssv0(kinv - 1)*(ps0(kinv - 1) - p0(kinv - 1))
-        call fluxbelowinv(cbmf, ps0(0:mkx), mkx, kinv, dt, xsrc, xmean, xtop, xbot, xflx)
+        call fluxbelowinv(cbmf, ps0, mkx, kinv, dt, xsrc, xmean, xtop, xbot, xflx)
         vflx(0:kinv - 1) = xflx(0:kinv - 1)
 
+        !$acc loop seq
         do m = 1, ncnst
           xsrc = trsrc(m)
           xmean = tr0(kinv, m)
           xtop = tr0(kinv + 1, m) + sstr0(kinv + 1, m)*(ps0(kinv) - p0(kinv + 1))
           xbot = tr0(kinv - 1, m) + sstr0(kinv - 1, m)*(ps0(kinv - 1) - p0(kinv - 1))
-          call fluxbelowinv(cbmf, ps0(0:mkx), mkx, kinv, dt, xsrc, xmean, xtop, xbot, xflx)
+          call fluxbelowinv(cbmf, ps0, mkx, kinv, dt, xsrc, xmean, xtop, xbot, xflx)
           trflx(0:kinv - 1, m) = xflx(0:kinv - 1)
         end do
 
@@ -3352,6 +3537,7 @@ contains
 
         uplus = 0._kind_phys
         vplus = 0._kind_phys
+        !$acc loop seq
         do k = kinv, krel - 1
           kp1 = k + 1
           qtflx(k) = cbmf*(qtsrc - (qt0(kp1) + ssqt0(kp1)*(ps0(k) - p0(kp1))))
@@ -3360,6 +3546,7 @@ contains
           vplus = vplus + PGFc*ssv0(k)*(ps0(k) - ps0(k - 1))
           uflx(k) = cbmf*(usrc + uplus - (u0(kp1) + ssu0(kp1)*(ps0(k) - p0(kp1))))
           vflx(k) = cbmf*(vsrc + vplus - (v0(kp1) + ssv0(kp1)*(ps0(k) - p0(kp1))))
+          !$acc loop seq
           do m = 1, ncnst
             trflx(k, m) = cbmf*(trsrc(m) - (tr0(kp1, m) + sstr0(kp1, m)*(ps0(k) - p0(kp1))))
           end do
@@ -3372,12 +3559,14 @@ contains
         !    desirable feature.                                                    !
         ! ------------------------------------------------------------------------ !
 
+        !$acc loop seq
         do k = krel, kbup - 1
           kp1 = k + 1
           slflx(k) = cp*exns0(k)*umf(k)*(thlu(k) - (thl0(kp1) + ssthl0(kp1)*(ps0(k) - p0(kp1))))
           qtflx(k) = umf(k)*(qtu(k) - (qt0(kp1) + ssqt0(kp1)*(ps0(k) - p0(kp1))))
           uflx(k) = umf(k)*(uu(k) - (u0(kp1) + ssu0(kp1)*(ps0(k) - p0(kp1))))
           vflx(k) = umf(k)*(vu(k) - (v0(kp1) + ssv0(kp1)*(ps0(k) - p0(kp1))))
+          !$acc loop seq
           do m = 1, ncnst
             trflx(k, m) = umf(k)*(tru(k, m) - (tr0(kp1, m) + sstr0(kp1, m)*(ps0(k) - p0(kp1))))
           end do
@@ -3442,12 +3631,14 @@ contains
         !       enddo                                                                                                        !
         ! ------------------------------------------------------------------------------------------------------------------ !
 
+        !$acc loop seq
         do k = kbup, kpen - 1
           kp1 = k + 1
           slflx(k) = cp*exns0(k)*emf(k)*(thlu_emf(k) - (thl0(k) + ssthl0(k)*(ps0(k) - p0(k))))
           qtflx(k) = emf(k)*(qtu_emf(k) - (qt0(k) + ssqt0(k)*(ps0(k) - p0(k))))
           uflx(k) = emf(k)*(uu_emf(k) - (u0(k) + ssu0(k)*(ps0(k) - p0(k))))
           vflx(k) = emf(k)*(vu_emf(k) - (v0(k) + ssv0(k)*(ps0(k) - p0(k))))
+          !$acc loop seq
           do m = 1, ncnst
             trflx(k, m) = emf(k)*(tru_emf(k, m) - (tr0(k, m) + sstr0(k, m)*(ps0(k) - p0(k))))
           end do
@@ -3467,6 +3658,7 @@ contains
         ! -------------------------------------------------------- !
 
         uemf(0:mkx) = 0._kind_phys
+        !$acc loop seq
         do k = 0, kinv - 2  ! Assume linear updraft mass flux within the PBL.
           uemf(k) = cbmf*(ps0(0) - ps0(k))/(ps0(0) - ps0(kinv - 1))
         end do
@@ -3475,6 +3667,7 @@ contains
         uemf(kbup:kpen - 1) = emf(kbup:kpen - 1) ! Only use penetrative entrainment flux consistently.
 
         comsub(1:mkx) = 0._kind_phys
+        !$acc loop seq
         do k = 1, kpen
           comsub(k) = 0.5_kind_phys*(uemf(k) + uemf(k - 1))
         end do
@@ -3538,6 +3731,7 @@ contains
         ! Momentum tendency !
         ! ----------------- !
 
+        !$acc loop seq
         do k = 1, kpen
           km1 = k - 1
           uten(k) = (uflx(km1) - uflx(k))*g/dp0(k)
@@ -3837,7 +4031,7 @@ contains
           ! -------------------------------------------------------------------------- !
 
           qc(k) = qc_l(k) + qc_i(k)
-          rliq = rliq + qc(k)*dp0(k)/g/1000._kind_phys    ! [ m/s ]
+          rliq = rliq + qc(k)*dp0(k)/(g*1000._kind_phys)    ! [ m/s ]
 
         end do
 
@@ -3863,6 +4057,7 @@ contains
         ntraprd(:mkx) = 0._kind_phys
         ntsnprd(:mkx) = 0._kind_phys
 
+        !$acc loop seq
         do k = mkx, 1, -1  ! 'k' is a layer index : 'mkx'('1') is the top ('bottom') layer
 
           ! ----------------------------------------------------------------------------- !
@@ -4013,6 +4208,7 @@ contains
         ! prec_zmc(i) + prec_cmf(i)' which is also correct.                           !
         ! --------------------------------------------------------------------------- !
 
+        !$acc loop seq
         do k = 1, kpen
           qtten(k) = qtten(k) - qc(k)
           qlten(k) = qlten(k) - qc_l(k)
@@ -4057,6 +4253,7 @@ contains
 
         ! The presence of this loop means that we have to be able to access all
         ! constituents, not just predefined cldliq/cldice/numliq/numice/Q.
+        !$acc loop seq
         tracer_loop: do m = 1, ncnst
           ! skip these tracers which are handled separately -
           if(m == ixq .or. &
@@ -4065,11 +4262,12 @@ contains
             cycle tracer_loop
           end if
 
-          call const_props(m)%is_wet(const_is_wet, errflg, errmsg)
+          const_is_wet = const_wet(m)
 
           trmin = qmin(m)
           trflx_d(0:mkx) = 0._kind_phys
           trflx_u(0:mkx) = 0._kind_phys
+          !$acc loop seq
           do k = 1, mkx - 1
             if (const_is_wet) then
               pdelx = dp0(k)
@@ -4077,9 +4275,10 @@ contains
               pdelx = dpdry0(k)
             end if
             km1 = k - 1
-            dum = (tr0(k, m) - trmin)*pdelx/g/dt + trflx(km1, m) - trflx(k, m) + trflx_d(km1)
+            dum = (tr0(k, m) - trmin)*pdelx/(g*dt) + trflx(km1, m) - trflx(k, m) + trflx_d(km1)
             trflx_d(k) = min(0._kind_phys, dum)
           end do
+          !$acc loop seq
           do k = mkx, 2, -1
             if (const_is_wet) then
               pdelx = dp0(k)
@@ -4087,10 +4286,11 @@ contains
               pdelx = dpdry0(k)
             end if
             km1 = k - 1
-            dum = (tr0(k, m) - trmin)*pdelx/g/dt + trflx(km1, m) - trflx(k, m) + &
+            dum = (tr0(k, m) - trmin)*pdelx/(g*dt) + trflx(km1, m) - trflx(k, m) + &
                   trflx_d(km1) - trflx_d(k) - trflx_u(k)
             trflx_u(km1) = max(0._kind_phys, -dum)
           end do
+          !$acc loop seq
           do k = 1, mkx
             if (const_is_wet) then
               pdelx = dp0(k)
@@ -4288,6 +4488,7 @@ contains
           bogbot_arr_s(:mkx) = bogbot_arr(:mkx)
           bogtop_arr_s(:mkx) = bogtop_arr(:mkx)
 
+          !$acc loop seq
           do m = 1, ncnst
             trten_s(:mkx, m) = trten(:mkx, m)
           end do
@@ -4308,12 +4509,13 @@ contains
           thl0(:mkx) = (t0(:mkx) - xlv*ql0(:mkx)/cp - xls*qi0(:mkx)/cp)/exn0(:mkx)
           thvl0(:mkx) = (1._kind_phys + zvir*qt0(:mkx))*thl0(:mkx)
 
-          ssthl0 = slope(mkx, thl0, p0) ! Dimension of ssthl0(:mkx) is implicit
-          ssqt0 = slope(mkx, qt0, p0)
-          ssu0 = slope(mkx, u0, p0)
-          ssv0 = slope(mkx, v0, p0)
+          call slope(mkx, thl0, p0, ssthl0) ! Dimension of ssthl0(:mkx) is implicit
+          call slope(mkx, qt0, p0, ssqt0)
+          call slope(mkx, u0, p0, ssu0)
+          call slope(mkx, v0, p0, ssv0)
+          !$acc loop seq
           do m = 1, ncnst
-            sstr0(:mkx, m) = slope(mkx, tr0(:mkx, m), p0)
+            call slope(mkx, tr0(1, m), p0, sstr0(1, m))
           end do
 
           do k = 1, mkx
@@ -4381,6 +4583,7 @@ contains
       ! Create final constituent tendency array.
       ! Internally, q, cldliq, cldice are handled separately via qvten/qlten/qiten.
       ! Here we merge them into trten_out using the actual (not assumed) constituent indices.
+      !$acc loop seq
       do m = 1, ncnst
         trten_out(i, :mkx, m) = trten(:mkx, m)
       end do
@@ -4547,11 +4750,20 @@ contains
         bogbot_arr_out(i, mkx:1:-1) = 0._kind_phys
         bogtop_arr_out(i, mkx:1:-1) = 0._kind_phys
 
+        !$acc loop seq
         do m = 1, ncnst
           trten_out(i, :mkx, m) = 0._kind_phys
         end do
       end if
     end do column_loop                 ! end of big i loop for each column.
+    end if   ! errflg == 0
+
+    !$acc end data
+
+    if (errflg == 0 .and. mu_err /= 0) then
+      errmsg = 'Critical error in mu calculation in UW_ShCu'
+      errflg = 1
+    end if
 
   end subroutine compute_uwshcu
 
@@ -4562,6 +4774,7 @@ contains
   ! ------------------------------ !
 
   pure subroutine getbuoy(pbot, thv0bot, ptop, thv0top, thvubot, thvutop, plfc, cin)
+    !$acc routine seq
     ! ----------------------------------------------------------- !
     ! Subroutine to calculate integrated CIN [ J/kg = m2/s2 ] and !
     ! 'cinlcl, plfc' if any. Assume 'thv' is linear in each layer !
@@ -4595,6 +4808,7 @@ contains
   end subroutine getbuoy
 
   pure function single_cin(pbot, thv0bot, ptop, thv0top, thvubot, thvutop)
+    !$acc routine seq
     ! ------------------------------------------------------- !
     ! Function to calculate a single layer CIN by summing all !
     ! positive and negative CIN.                              !
@@ -4609,6 +4823,7 @@ contains
   ! Calculate thermodynamic properties from a given set of ( p, thl, qt )
   subroutine conden(p, thl, qt, th, qv, ql, qi, rvls, id_check)
     use wv_saturation, only: qsat
+    !$acc routine seq
 
     real(kind_phys), intent(in)  :: p
     real(kind_phys), intent(in)  :: thl
@@ -4652,7 +4867,7 @@ contains
       th = tc/exnf(p)
     else
       do iteration = 1, 10
-        temps = temps + ((tc - temps)*cp/leff + qt - rvls)/(cp/leff + ep2*leff*rvls/r/temps/temps)
+        temps = temps + ((tc - temps)*cp/leff + qt - rvls)/(cp/leff + ep2*leff*rvls/(r*temps*temps))
         call qsat(temps, p, es, qs)
         rvls = qs
       end do
@@ -4670,6 +4885,7 @@ contains
   end subroutine conden
 
   pure subroutine roots(a, b, c, r1, r2, status)
+    !$acc routine seq
     ! --------------------------------------------------------- !
     ! Subroutine to solve the second order polynomial equation. !
     ! I should check this subroutine later.                     !
@@ -4716,9 +4932,10 @@ contains
   ! UW-PBL scheme but from bottom to top layer here.
   ! At the lowest layer near to surface, slope is defined using the two lowest layer
   ! mid-point values.
-  pure function slope(mkx, field, p0)
+  pure subroutine slope(mkx, field, p0, slope_out)
+    !$acc routine seq
     integer, intent(in) :: mkx
-    real(kind_phys)             :: slope(mkx)
+    real(kind_phys), intent(out) :: slope_out(mkx)
     real(kind_phys), intent(in) :: field(mkx)
     real(kind_phys), intent(in) :: p0(mkx)
 
@@ -4730,14 +4947,14 @@ contains
     do k = 2, mkx
       above = (field(k) - field(k - 1))/(p0(k) - p0(k - 1))
       if (above > 0._kind_phys) then
-        slope(k - 1) = max(0._kind_phys, min(above, below))
+        slope_out(k - 1) = max(0._kind_phys, min(above, below))
       else
-        slope(k - 1) = min(0._kind_phys, max(above, below))
+        slope_out(k - 1) = min(0._kind_phys, max(above, below))
       end if
       below = above
     end do
-    slope(mkx) = slope(mkx - 1)
-  end function slope
+    slope_out(mkx) = slope_out(mkx - 1)
+  end subroutine slope
 
   ! Function calculating saturation pressure ps (or pLCL) from qt and
   ! thl ( liquid potential temperature,  NOT liquid virtual potential
@@ -4745,6 +4962,7 @@ contains
   ! current use of 'leff' instead of 'xlv' here is reasonable or not.
   function qsinvert(qt, thl, psfc)
     use wv_saturation, only: qsat
+    !$acc routine seq
 
     real(kind_phys)          :: qsinvert
     real(kind_phys) qt, thl, psfc
@@ -4808,6 +5026,7 @@ contains
   ! Subroutine to compute proportionality factor for
   ! implicit CIN calculation.
   pure real(kind_phys) function compute_alpha(del_CIN, ke)
+    !$acc routine seq
     real(kind_phys), intent(in) :: del_CIN
     real(kind_phys), intent(in) :: ke
     real(kind_phys) :: x0, x1
@@ -4826,7 +5045,8 @@ contains
   ! Subroutine to compute critical 'mu' (normalized CIN) such
   ! that updraft fraction at the LCL is equal to 'rmaxfrac'.
   real(kind_phys) function compute_mumin2(mulcl, rmaxfrac, mulow)
-    use shr_spfn_mod, only: erfc => shr_spfn_erfc ! impure
+    use atmos_phys_erfc, only: erfc => atmos_phys_erfc_r8
+    !$acc routine seq
 
     real(kind_phys), intent(in) :: mulcl, rmaxfrac, mulow
     real(kind_phys) :: x0, x1, ex, ef, exf, f, fs
@@ -4847,6 +5067,7 @@ contains
   end function compute_mumin2
 
   pure real(kind_phys) function compute_ppen(wtwb, D, bogbot, bogtop, rho0j, dpen)
+    !$acc routine seq
     ! ----------------------------------------------------------- !
     ! Subroutine to compute critical 'ppen[Pa]<0' ( pressure dis. !
     ! from 'ps0(kpen-1)' to the cumulus top where cumulus updraft !
@@ -4910,6 +5131,7 @@ contains
   ! of thermodynamic variables in 'kinv' layer  to come back to normal values !
   ! at the next step.                                                         !
   pure subroutine fluxbelowinv(cbmf, ps0, mkx, kinv, dt, xsrc, xmean, xtopin, xbotin, xflx)
+    !$acc routine seq
     integer, intent(in)                     :: mkx, kinv
     real(kind_phys), intent(in)                     :: cbmf, dt, xsrc, xmean, xtopin, xbotin
     real(kind_phys), intent(in), dimension(0:mkx)  :: ps0
@@ -4967,6 +5189,7 @@ contains
   ! Note that (qv,ql,qi,s) are final state variables after applying corresponding   !
   ! input tendencies and corrective tendencies                                      !
   subroutine positive_moisture_single(xlv, xls, mkx, dt, qvmin, qlmin, qimin, dp, qv, ql, qi, s, qvten, qlten, qiten, sten)
+    !$acc routine seq
     integer, intent(in)     :: mkx
     real(kind_phys), intent(in)     :: xlv, xls
     real(kind_phys), intent(in)     :: dt, qvmin, qlmin, qimin
@@ -4992,7 +5215,7 @@ contains
       qv(k) = qv(k) + dqv
       if (k /= 1) then
         qv(k - 1) = qv(k - 1) - dqv*dp(k)/dp(k - 1)
-        qvten(k - 1) = qvten(k - 1) - dqv*dp(k)/dp(k - 1)/dt
+        qvten(k - 1) = qvten(k - 1) - dqv*dp(k)/(dp(k - 1)*dt)
       end if
       qv(k) = max(qv(k), qvmin)
       ql(k) = max(ql(k), qlmin)

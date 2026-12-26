@@ -1,6 +1,7 @@
 [ccpp-table-properties]
   name = uw_convect_shallow
   type = scheme
+  dependencies = ../../phys_utils/atmos_phys_erfc.F90
 
 [ccpp-arg-table]
   name  = uw_convect_shallow_init
