@@ -185,11 +185,15 @@ contains
 
   end subroutine gravity_wave_drag_moving_mountain_init
 
+  ! Column kernels (GPU), the arithmetic per column that of the former array
+  ! code: pressure coordinates from pint, the moving mountain source, the drag profile (gw_drag_prof_column),
+  ! directional stresses and the momentum fixer. The data clauses copy only
+  ! what is not already on the device.
 !> \section arg_table_gravity_wave_drag_moving_mountain_run Argument Table
 !! \htmlinclude gravity_wave_drag_moving_mountain_run.html
   subroutine gravity_wave_drag_moving_mountain_run(ncol, pver, pcnst, &
                            gravit, rair, dt, &
-                           p, vramp, &
+                           pint, vramp, &
                            u, v, &
                            t, &
                            q, &
@@ -214,10 +218,9 @@ contains
                            taucd_west, taucd_east, taucd_south, taucd_north, &
                            errmsg, errflg)
 
-    use coords_1d, only: Coords1D
-    use gw_common, only: gw_drag_prof, calc_taucd
-    use gw_common, only: momentum_flux, momentum_fixer
+    use gw_common, only: gw_drag_prof_column, calc_taucd_column, momentum_fixer_column
     use gw_common, only: west, east, south, north
+    use atmos_phys_fin_vol_solver, only: fin_vol_coords_column
 
     integer,         intent(in)    :: ncol
     integer,         intent(in)    :: pver
@@ -225,7 +228,7 @@ contains
     real(kind_phys), intent(in)    :: gravit
     real(kind_phys), intent(in)    :: rair
     real(kind_phys), intent(in)    :: dt                ! physics timestep
-    type(coords1d),  intent(in)    :: p                 ! Pressure coordinates.
+    real(kind_phys), intent(in)    :: pint(:, :)        ! Air pressure at interfaces [Pa]
     real(kind_phys), intent(in)    :: vramp(:)
     real(kind_phys), intent(in)    :: u(:, :)           ! meridional wind
     real(kind_phys), intent(in)    :: v(:, :)           ! zonal wind
@@ -294,14 +297,13 @@ contains
     integer, intent(out)           :: errflg
 
     ! Local variables
-    integer                     :: k, m
-    real(kind_phys)             :: xpwp_clubb(ncol, pver + 1)
+    integer                     :: i, k, m
 
     ! Reynolds stress for waves propagating in each cardinal direction.
     real(kind_phys) :: taucd(ncol, pver + 1, 4)
 
     ! Momentum fluxes used by fixer.
-    real(kind_phys) :: um_flux(ncol), vm_flux(ncol)
+    real(kind_phys) :: um_flux, vm_flux
 
     ! Vector tendency efficiency
     real(kind_phys) :: effgw(ncol)        ! Tendency efficiency.
@@ -313,6 +315,22 @@ contains
     real(kind_phys) :: gwut(ncol, pver, -band%ngwv:band%ngwv)
     real(kind_phys) :: phase_speeds(ncol, -band%ngwv:band%ngwv)
 
+    ! Pressure coordinates from pint (Coords1D's mid, del, rdel, rdst).
+    real(kind_phys) :: mid(ncol, pver), del(ncol, pver), rdel(ncol, pver)
+    real(kind_phys) :: rdst(ncol, pver-1)
+
+    ! Work arrays of gw_drag_prof_column.
+    real(kind_phys) :: egwdffm(ncol, pver), dpidz_sq(ncol, pver+1)
+    real(kind_phys) :: ca(ncol, pver), ze(ncol, pver), dnom(ncol, pver)
+    real(kind_phys) :: qwork(ncol, pver)
+
+    ! Band and settings as kernel scalars.
+    integer         :: ngwv, src_type, ksteer_nl, klaunch_nl
+    real(kind_phys) :: kwv, effkwv
+
+    ! Lowest source and tendency levels over all columns.
+    integer :: kbot_src, kbot_tend
+
     character(len=*), parameter :: sub = 'gravity_wave_drag_moving_mountain_run'
 
     errmsg = ''
@@ -323,440 +341,453 @@ contains
       return
     endif
 
-    effgw(:ncol) = gwcli_movmtn
+    if (source_type < 1 .or. source_type > 5) then
+      errflg = 1
+      errmsg = 'gw_movmtn_src: unknown source_type'
+      return
+    end if
 
-    tau = 0._kind_phys
-    gwut = 0._kind_phys
-    phase_speeds = 0._kind_phys
+    ngwv       = band%ngwv
+    kwv        = band%kwv
+    effkwv     = band%effkwv
+    src_type   = source_type
+    ksteer_nl  = movmtn_ksteer
+    klaunch_nl = movmtn_klaunch
 
-    xpwp_clubb(:ncol, :) = sqrt(upwp_clubb(:ncol, :)**2 + vpwp_clubb(:ncol, :)**2)
-    
-    call gw_movmtn_src(ncol, pver, &
-                       u, v, ttend_dp(:ncol,:), xpwp_clubb(:ncol,:), &
-                       vorticity(:ncol,:), zm, p%mid(:ncol,:), p%del(:ncol,:), prect(:ncol), alpha_gw_movmtn, &
-                       src_level, tend_level, &
-                       tau, ubm, ubi, xv, yv, &
-                       phase_speeds, hdepth, use_gw_movmtn, rair, gravit, &
-                       usteer, vsteer, CS, steer_level, xpwp_src, &
-                       tilt, p_steer, p_launch, &
-                       errmsg, errflg)
-    if (errflg /= 0) return
+    ! present-or-copy clauses: no transfer when the cap keeps the arrays on the device
+    !$acc data copyin(pint, vramp, u, v, t, q, dse, piln, rhoi, nm, ni, &
+    !$acc             kvt_gw, upwp_clubb, vpwp_clubb, vorticity, zm, prect) &
+    !$acc      copy(q_tend, u_tend, v_tend, s_tend, egwdffi_tot) &
+    !$acc      copyout(src_level, tend_level, ubm, ubi, xv, yv, hdepth, utgw, vtgw, ttgw, qtgw, &
+    !$acc              dttdf, dttke, tau0, gwut0, usteer, vsteer, CS, steer_level, xpwp_src, &
+    !$acc              tilt, p_steer, p_launch, taucd_west, taucd_east, taucd_south, taucd_north) &
+    !$acc      create(taucd, effgw, egwdffi, tau, gwut, phase_speeds, &
+    !$acc             mid, del, rdel, rdst, egwdffm, dpidz_sq, ca, ze, dnom, qwork)
 
-    !-------------------------------------------------------------
-    ! gw_movmtn_src returns wave-relative wind profiles ubm,ubi
-    ! and unit vector components describing direction of wavevector
-    ! and application of wave-drag force. I believe correct setting
-    ! for c is c=0, since it is incorporated in ubm and (xv,yv)
-    !--------------------------------------------------------------
-    call gw_drag_prof(ncol, band, p, src_level, tend_level, dt, &
-                      t, vramp, &
-                      piln, rhoi, nm, ni, ubm, ubi, xv, yv, &
-                      effgw(:ncol), phase_speeds, kvt_gw, q, dse, tau, utgw, vtgw, &
-                      ttgw, qtgw, egwdffi, gwut, dttdf, dttke, &
-                      lapply_effgw_in=gw_apply_tndmax)
+    ! Efficiency, the pressure coordinates, and the moving mountain source.
+    kbot_src = -huge(1)
+    kbot_tend = -huge(1)
+    !$acc parallel loop gang vector default(present) private(k, m) &
+    !$acc   reduction(max:kbot_src, kbot_tend)
+    do i = 1, ncol
+      effgw(i) = gwcli_movmtn
 
-    ! Project stress into directional components.
-    taucd = calc_taucd(ncol, band%ngwv, tend_level, tau, phase_speeds, xv, yv, ubi)
+      call fin_vol_coords_column(i, pver, pint, mid, del, rdel, rdst)
 
-    taucd_west(:,:pver+1)  = taucd(:,:pver+1,west)
-    taucd_east(:,:pver+1)  = taucd(:,:pver+1,east)
-    taucd_south(:,:pver+1) = taucd(:,:pver+1,south)
-    taucd_north(:,:pver+1) = taucd(:,:pver+1,north)
+      !$acc loop seq
+      do k = 1, pver + 1
+        !$acc loop seq
+        do m = -ngwv, ngwv
+          tau(i, m, k) = 0._kind_phys
+        end do
+      end do
+      !$acc loop seq
+      do m = -ngwv, ngwv
+        !$acc loop seq
+        do k = 1, pver
+          gwut(i, k, m) = 0._kind_phys
+        end do
+        phase_speeds(i, m) = 0._kind_phys
+      end do
 
-    ! Store constituents tendencies
-    do m = 1, pcnst
+      call gw_movmtn_src_column(i, pver, ngwv, src_type, ksteer_nl, klaunch_nl, &
+                                u, v, upwp_clubb, vpwp_clubb, &
+                                vorticity, zm, mid, del, prect, alpha_gw_movmtn, &
+                                src_level, tend_level, tau, ubm, ubi, xv, yv, &
+                                phase_speeds, hdepth, &
+                                usteer, vsteer, CS, steer_level, xpwp_src, &
+                                tilt, p_steer, p_launch)
+
+      kbot_src = max(kbot_src, src_level(i))
+      kbot_tend = max(kbot_tend, tend_level(i))
+    end do
+
+    !$acc parallel loop gang vector default(present) private(k, m, um_flux, vm_flux)
+    do i = 1, ncol
+      !-------------------------------------------------------------
+      ! gw_movmtn_src_column returns wave-relative wind profiles ubm,ubi
+      ! and unit vector components describing direction of wavevector
+      ! and application of wave-drag force. I believe correct setting
+      ! for c is c=0, since it is incorporated in ubm and (xv,yv)
+      !--------------------------------------------------------------
+      call gw_drag_prof_column(i, ngwv, kwv, effkwv, kbot_src, kbot_tend, &
+                               src_level, tend_level, dt, &
+                               t, vramp, piln, rhoi, nm, ni, ubm, ubi, xv, yv, &
+                               effgw, phase_speeds, kvt_gw, q, dse, del, rdel, rdst, &
+                               tau, utgw, vtgw, ttgw, qtgw, egwdffi, gwut, dttdf, dttke, &
+                               egwdffm, dpidz_sq, ca, ze, dnom, qwork, &
+                               lapply_effgw_in=gw_apply_tndmax)
+
+      ! Project stress into directional components.
+      call calc_taucd_column(i, ngwv, tend_level, tau, phase_speeds, xv, yv, ubi, taucd)
+
+      !$acc loop seq
+      do k = 1, pver + 1
+        taucd_west(i, k)  = taucd(i, k, west)
+        taucd_east(i, k)  = taucd(i, k, east)
+        taucd_south(i, k) = taucd(i, k, south)
+        taucd_north(i, k) = taucd(i, k, north)
+      end do
+
+      ! Store constituents tendencies
+      !$acc loop seq
+      do m = 1, pcnst
+        !$acc loop seq
+        do k = 1, pver
+          q_tend(i, k, m) = q_tend(i, k, m) + qtgw(i, k, m)
+        end do
+      end do
+
+      ! Find momentum flux, and use it to fix the wind tendencies below
+      ! the gravity wave region (momentum_flux, momentum_fixer).
+      um_flux = taucd(i, tend_level(i) + 1, east) + &
+                taucd(i, tend_level(i) + 1, west)
+      vm_flux = taucd(i, tend_level(i) + 1, north) + &
+                taucd(i, tend_level(i) + 1, south)
+      call momentum_fixer_column(i, pver, tend_level, pint, um_flux, vm_flux, utgw, vtgw)
+
+      ! Add the momentum tendencies to the output tendency arrays, and the
+      ! heating tendency.
+      !$acc loop seq
       do k = 1, pver
-        q_tend(:ncol, k, m) = q_tend(:ncol, k, m) + qtgw(:, k, m)
+        u_tend(i, k) = u_tend(i, k) + utgw(i, k)
+        v_tend(i, k) = v_tend(i, k) + vtgw(i, k)
+        s_tend(i, k) = s_tend(i, k) + ttgw(i, k)
+      end do
+
+      ! Add the diffusion coefficients, and the diagnostics.
+      !$acc loop seq
+      do k = 1, pver + 1
+        egwdffi_tot(i, k) = egwdffi_tot(i, k) + egwdffi(i, k)
+        tau0(i, k) = tau(i, 0, k)
+      end do
+      !$acc loop seq
+      do k = 1, pver
+        gwut0(i, k) = gwut(i, k, 0)
       end do
     end do
 
-    ! Find momentum flux, and use it to fix the wind tendencies below
-    ! the gravity wave region.
-    call momentum_flux(tend_level, taucd, um_flux, vm_flux)
-    call momentum_fixer(tend_level, p, um_flux, vm_flux, utgw, vtgw)
-
-
-    ! Add the momentum tendencies to the output tendency arrays.
-    do k = 1, pver
-      u_tend(:ncol, k) = u_tend(:ncol, k) + utgw(:, k)
-      v_tend(:ncol, k) = v_tend(:ncol, k) + vtgw(:, k)
-    end do
-
-    do k = 1, pver
-      s_tend(:ncol, k) = s_tend(:ncol, k) + ttgw(:, k)
-    end do
-
-    ! Add the diffusion coefficients
-    do k = 1, pver + 1
-      egwdffi_tot(:ncol, k) = egwdffi_tot(:ncol, k) + egwdffi(:ncol, k)
-    end do
-
-    ! For diagnostics
-    tau0(:ncol, :pver+1) = tau(:ncol, 0, :pver+1)
-    gwut0(:ncol, :pver)  = gwut(:ncol, :pver, 0)
+    !$acc end data
 
   end subroutine gravity_wave_drag_moving_mountain_run
 !==========================================================================
 
-  subroutine gw_movmtn_src(ncol, pver, &
-                           u, v, netdt, xpwp_shcu, &
-                           vorticity, zm, pmid, delp, prect, alpha_gw_movmtn, &
-                           src_level, tend_level, tau, ubm, ubi, xv, yv, &
-                           c, hdepth, use_gw_movmtn, rair, gravit, &
-                           usteer, vsteer, CS, steer_level, xpwp_src, &
-                           tilt, p_steer, p_launch, &
-                           errmsg, errflg)
-  !------------------------------------------------------------------------
-  ! Driver for gravity wave source from obstacle effects produced by
-  ! internal circulations. Dispatches to one of five source schemes:
-  !   source_type=1  vorticity-based,           fixed steering/launch levels
-  !   source_type=2  ShCu/PBL flux,             fixed steering/launch levels
-  !   source_type=3  tilt layer mean,           flow-dependent centroid levels
-  !   source_type=4  tilt+precip, 6-param fit,  flow-dependent centroid levels
-  !   source_type=5  tilt+precip, PySR cx17,    flow-dependent centroid levels
-  !------------------------------------------------------------------------
-    use gw_utils, only: get_unit_vector, dot_2d, midpoint_interp, index_of_nearest
+  ! Moving mountain source for column icol: the arithmetic of the former
+  ! all-column gw_movmtn_src and its source routines, per column, for the
+  ! path the run takes (use_gw_movmtn = .true.; the run returns before the
+  ! source otherwise). The former lookup-table path (use_gw_movmtn =
+  ! .false.: heating depth range, heating rate, table spectrum) was never
+  ! reached and wrote tau out of its wavenumber bounds (c_idx = 1 with
+  ! ngwv = 0); it is not carried over. Sums over levels are explicit loops
+  ! in the order of the former SUM intrinsics. Arrays are passed whole,
+  ! (ncol, ...); only column icol is read or written.
+  !
+  ! Source types:
+  !   1  vorticity-based,           fixed steering/launch levels
+  !   2  ShCu/PBL flux,             fixed steering/launch levels
+  !   3  tilt layer mean,           flow-dependent centroid levels
+  !   4  tilt+precip, 6-param fit,  flow-dependent centroid levels
+  !   5  tilt+precip, PySR cx17,    flow-dependent centroid levels
+  subroutine gw_movmtn_src_column(icol, pver, ngwv, src_type, ksteer_nl, klaunch_nl, &
+                                  u, v, upwp_clubb, vpwp_clubb, &
+                                  vorticity, zm, pmid, delp, prect, alpha_gw_movmtn, &
+                                  src_level, tend_level, tau, ubm, ubi, xv, yv, &
+                                  c, hdepth, &
+                                  usteer, vsteer, CS, steer_level, xpwp_src, &
+                                  tilt, p_steer, p_launch)
+    !$acc routine seq
 
-    integer,         intent(in)  :: ncol, pver
+    ! Column index, number of levels, waves either side of zero (0).
+    integer,         intent(in)    :: icol, pver, ngwv
+    ! Source type, and the namelist steering/launch levels (movmtn_ksteer,
+    ! movmtn_klaunch; used if > 0, source types 1 and 2 only).
+    integer,         intent(in)    :: src_type, ksteer_nl, klaunch_nl
     ! Midpoint zonal/meridional winds.
-    real(kind_phys), intent(in)  :: u(:,:), v(:,:)
-    ! Heating rate due to convection (from deep scheme).
-    real(kind_phys), intent(in)  :: netdt(:,:)
-    ! Higher order flux from ShCu/PBL.
-    real(kind_phys), intent(in)  :: xpwp_shcu(:,:)
+    real(kind_phys), intent(in)    :: u(:,:), v(:,:)
+    ! CLUBB momentum fluxes (their magnitude is the ShCu/PBL flux).
+    real(kind_phys), intent(in)    :: upwp_clubb(:,:), vpwp_clubb(:,:)
     ! Relative vorticity from the dycore.
-    real(kind_phys), intent(in)  :: vorticity(:,:)
+    real(kind_phys), intent(in)    :: vorticity(:,:)
     ! Midpoint altitudes.
-    real(kind_phys), intent(in)  :: zm(:,:)
-    ! Midpoint pressure and pressure-thickness (exposed from the "p"
-    ! coords1D structure), needed by the source_type=3/4/5 branches.
-    real(kind_phys), intent(in)  :: pmid(:,:)
-    real(kind_phys), intent(in)  :: delp(:,:)
+    real(kind_phys), intent(in)    :: zm(:,:)
+    ! Midpoint pressure and pressure-thickness.
+    real(kind_phys), intent(in)    :: pmid(:,:)
+    real(kind_phys), intent(in)    :: delp(:,:)
     ! Total (convective + large-scale) precipitation rate [m s-1].
-    real(kind_phys), intent(in)  :: prect(:)
+    real(kind_phys), intent(in)    :: prect(:)
     ! Tunable parameter controlling proportion of PBL momentum flux emitted as GW.
-    real(kind_phys), intent(in)  :: alpha_gw_movmtn
+    real(kind_phys), intent(in)    :: alpha_gw_movmtn
     ! Indices of top gravity wave source level and lowest level where wind
     ! tendencies are allowed.
-    integer,         intent(out) :: src_level(:)
-    integer,         intent(out) :: tend_level(:)
-    ! Wave Reynolds stress: momentum flux (m2/s2) at interface level, per
-    ! phase-speed bin in -ngwv:ngwv.
-    real(kind_phys), intent(out) :: tau(ncol,-band%ngwv:band%ngwv,pver+1)
+    integer,         intent(inout) :: src_level(:)
+    integer,         intent(inout) :: tend_level(:)
+    ! Wave Reynolds stress.
+    real(kind_phys), intent(inout) :: tau(:,-ngwv:,:)
     ! Projection of wind at midpoints and interfaces.
-    real(kind_phys), intent(out) :: ubm(:,:), ubi(:,:)
-    ! Unit vectors of source wind (zonal and meridional components),
-    ! determined by vector direction of wind at source.
-    real(kind_phys), intent(out) :: xv(:), yv(:)
+    real(kind_phys), intent(inout) :: ubm(:,:), ubi(:,:)
+    ! Unit vectors in the direction of the wavevector.
+    real(kind_phys), intent(inout) :: xv(:), yv(:)
     ! Phase speeds.
-    real(kind_phys), intent(out) :: c(ncol,-band%ngwv:band%ngwv)
-    ! Heating depth [m], calculated here.
-    real(kind_phys), intent(out) :: hdepth(:)
-    logical,         intent(in)  :: use_gw_movmtn
-    real(kind_phys), intent(in)  :: rair, gravit
+    real(kind_phys), intent(inout) :: c(:,-ngwv:)
+    ! Heating depth [m].
+    real(kind_phys), intent(inout) :: hdepth(:)
     ! Zonal/meridional wind at steering level, i.e., 'cell speed'.
-    ! May be later modified by retrograde motion.
-    real(kind_phys), intent(out) :: usteer(:), vsteer(:)
+    real(kind_phys), intent(inout) :: usteer(:), vsteer(:)
     ! Steering level (integer converted to real*8).
-    real(kind_phys), intent(out) :: steer_level(:)
+    real(kind_phys), intent(inout) :: steer_level(:)
     ! Speed of convective cells relative to storm.
-    real(kind_phys), intent(out) :: CS(:)
+    real(kind_phys), intent(inout) :: CS(:)
     ! GW flux source.
-    real(kind_phys), intent(out) :: xpwp_src(:)
+    real(kind_phys), intent(inout) :: xpwp_src(:)
     ! Vortex tilting magnitude |zeta|*|dV/dz| [s-2].
-    real(kind_phys), intent(out) :: tilt(:,:)
+    real(kind_phys), intent(inout) :: tilt(:,:)
     ! Pressure at steering/launch level [Pa].
-    real(kind_phys), intent(out) :: p_steer(:), p_launch(:)
-    character(len=512), intent(out) :: errmsg
-    integer,            intent(out) :: errflg
+    real(kind_phys), intent(inout) :: p_steer(:), p_launch(:)
 
-    !------------------------ Local Storage --------------------------------
-    ! Column and (vertical) level indices.
-    integer          :: i, k
-    real(kind_phys)  :: uwavef(ncol,pver), vwavef(ncol,pver)
-    ! Retrograde motion of cell.
-    real(kind_phys)  :: Cell_Retro_Speed(ncol)
-    ! Maximum heating rate.
-    real(kind_phys)  :: q0(ncol), qj(ncol)
-    ! Unit vector components at steering level and magnitude.
-    real(kind_phys)  :: xv_steer(ncol), yv_steer(ncol), umag_steer(ncol)
-    ! Bottom/top heating range index.
-    integer          :: boti(ncol), topi(ncol)
-    ! Index for looking up heating depth dimension in the table.
-    integer          :: hd_idx(ncol)
-    ! Mean wind in heating region.
-    real(kind_phys)  :: uh(ncol)
-    ! Wind speeds in wave direction.
-    real(kind_phys)  :: udiff(ncol), vdiff(ncol)
-    ! "On-crest" source level wind.
-    real(kind_phys)  :: ubmsrc(ncol), ubisrc(ncol)
-    ! Other wind quantities.
-    real(kind_phys)  :: ut(ncol)
-    ! Tau from moving mountain lookup table.
-    real(kind_phys)  :: taumm(ncol)
-    ! Index for moving mountain lookup table.
-    integer          :: uhmm_idx(ncol)
-    ! Index for ground based phase speed bin.
-    real(kind_phys)  :: c0(ncol,-band%ngwv:band%ngwv)
-    integer          :: c_idx(ncol,-band%ngwv:band%ngwv)
-    ! Manual steering/launch level override (source_type<3 only).
-    integer          :: Steer_k(ncol), Launch_k(ncol)
+    ! Level, wavenumber indices.
+    integer         :: k, l, nlayers
+    ! Steering and launch levels, bottom/top of the cell.
+    integer         :: Steer_k, Launch_k, boti, topi
+    ! Whether the centroid search succeeded (source types 3-5).
+    logical         :: valid
+    ! Unit vector at the steering level and magnitude, retrograde speed.
+    real(kind_phys) :: xv_steer, yv_steer, umag_steer, Cell_Retro_Speed
+    ! Wave-relative source wind, its magnitude and unit vector.
+    real(kind_phys) :: udiff, vdiff, ubisrc, xvi, yvi
+    ! "On-crest" source level wind and its sign.
+    real(kind_phys) :: ubmsrc, sgn
+    ! Work for the source fluxes.
+    real(kind_phys) :: flx, snum, sden, d_val, dyn_term, conv_term, p_s, u_s, d_g, d_l
+    real(kind_phys) :: us, vs
 
-    ! Heating rate conversion factor (1 / 5% convective area fraction).
-    real(kind_phys), parameter :: CF = 20._kind_phys
-    ! Averaging length [m].
-    real(kind_phys), parameter :: AL = 1.0e5_kind_phys
-
-    errmsg = ''
-    errflg = 0
+    ! Scale factors and fitted constants of the source types.
+    real(kind_phys), parameter :: vort_scale_factor = 1.e4_kind_phys    ! type 1
+    real(kind_phys), parameter :: tilt_scale_factor = 1.e6_kind_phys    ! type 3
+    real(kind_phys), parameter :: d_ref    = 3.0e-7_kind_phys            ! types 4, 5 [s-2]
+    real(kind_phys), parameter :: p_ref    = 3.0e-8_kind_phys            ! types 4, 5 [m s-1]
+    real(kind_phys), parameter :: amp_dyn  = 0.04711152158568395_kind_phys    ! type 4: A  [Pa]
+    real(kind_phys), parameter :: exp_dyn  = 1.5531341808742138_kind_phys     ! a
+    real(kind_phys), parameter :: d_sat    = 3.3441793280327056e-8_kind_phys  ! D0 [s-2]
+    real(kind_phys), parameter :: amp_conv = 0.0015998584303703752_kind_phys  ! B  [Pa]
+    real(kind_phys), parameter :: exp_conv = 1.2180494513801556_kind_phys     ! b
+    real(kind_phys), parameter :: tau_ref  = 4.68e-3_kind_phys  ! type 5 [Pa]
+    real(kind_phys), parameter :: u_ref    = 10._kind_phys      ! [m s-1]
+    real(kind_phys), parameter :: p_floor  = 1.0e-4_kind_phys   ! scaled P floor
+    real(kind_phys), parameter :: c0       = 2.357_kind_phys
 
     !----------------------------------------------------------------------
     ! Initialise
     !----------------------------------------------------------------------
-    tau        = 0._kind_phys
-    hdepth     = 0._kind_phys
-    q0         = 0._kind_phys
-    p_steer    = 0._kind_phys
-    p_launch   = 0._kind_phys
+    do k = 1, pver + 1
+      do l = -ngwv, ngwv
+        tau(icol, l, k) = 0._kind_phys
+      end do
+    end do
+    hdepth(icol)   = 0._kind_phys
+    p_steer(icol)  = 0._kind_phys
+    p_launch(icol) = 0._kind_phys
 
-    !----------------------------------------------------------------------
-    ! source_type>=3 deposits xpwp_src directly at the launch level, which
-    ! only happens on the use_gw_movmtn=.true. path. On the heating-
-    ! depth (lookup table) path these sources would be silently ignored.
-    !----------------------------------------------------------------------
-    if (source_type >= 3 .and. .not. use_gw_movmtn) then
-      errflg = 1
-      errmsg = 'gw_movmtn_src: source_type>=3 requires use_gw_movmtn=.true.'
-      return
-    end if
-    !----------------------------------------------------------------------
-    ! tilt is needed by source_type>=3 and is also a diagnostic output.
-    ! Compute it unconditionally before the dispatch.
-    !----------------------------------------------------------------------
-    call compute_tilt(u, v, vorticity, zm, ncol, pver, tilt)
+    ! tilt is needed by source types 3-5 and is also a diagnostic output.
+    call compute_tilt_column(icol, pver, u, v, vorticity, zm, tilt)
 
     !----------------------------------------------------------------------
     ! Source momentum flux and steering/launch levels.
-    ! Each branch sets xpwp_src, Steer_k, Launch_k, usteer, vsteer.
     !----------------------------------------------------------------------
-    select case (source_type)
+    select case (src_type)
 
     case (1)
-      call vorticity_flux_src(vorticity, ncol, pver, alpha_gw_movmtn, &
-           xpwp_src, Steer_k, Launch_k)
-      do i = 1, ncol
-        usteer(i) = u(i, Steer_k(i))
-        vsteer(i) = v(i, Steer_k(i))
+      ! vorticity_flux_src (pverx = pver)
+      Steer_k  = pver - 20
+      Launch_k = Steer_k - 10
+      nlayers = 10
+      flx = 0._kind_phys
+      do k = 0, nlayers - 1
+        flx = flx + vort_scale_factor * abs(vorticity(icol, pver - k))
       end do
+      xpwp_src(icol) = alpha_gw_movmtn * flx / real(nlayers, kind_phys)
+      usteer(icol) = u(icol, Steer_k)
+      vsteer(icol) = v(icol, Steer_k)
 
     case (2)
-      call shcu_flux_src(xpwp_shcu, ncol, pver+1, alpha_gw_movmtn, &
-           xpwp_src, Steer_k, Launch_k)
-      do i = 1, ncol
-        usteer(i) = u(i, Steer_k(i))
-        vsteer(i) = v(i, Steer_k(i))
+      ! shcu_flux_src (pverx = pver + 1) on the CLUBB flux magnitude
+      Steer_k  = ((pver + 1) - 1) - 5
+      Launch_k = Steer_k - 10
+      nlayers = 5
+      flx = 0._kind_phys
+      do k = 0, nlayers - 1
+        flx = flx + sqrt(upwp_clubb(icol, pver + 1 - k)**2 + vpwp_clubb(icol, pver + 1 - k)**2)
       end do
+      xpwp_src(icol) = alpha_gw_movmtn * flx / real(nlayers, kind_phys)
+      usteer(icol) = u(icol, Steer_k)
+      vsteer(icol) = v(icol, Steer_k)
 
     case (3)
-      call tilt_dyn_src(tilt, u, v, pmid, delp, ncol, pver, alpha_gw_movmtn, &
-           xpwp_src, Steer_k, Launch_k, p_steer, p_launch, usteer, vsteer)
+      ! tilt_dyn_src
+      call tilt_centroid_levels_column(icol, pver, tilt, u, v, pmid, &
+           Steer_k, Launch_k, p_steer, p_launch, usteer, vsteer, valid)
+      flx = 0._kind_phys
+      if (valid) then
+        snum = 0._kind_phys
+        sden = 0._kind_phys
+        do k = Launch_k, Steer_k
+          snum = snum + tilt(icol, k) * delp(icol, k)
+        end do
+        do k = Launch_k, Steer_k
+          sden = sden + delp(icol, k)
+        end do
+        flx = snum / sden
+      end if
+      xpwp_src(icol) = alpha_gw_movmtn * tilt_scale_factor * flx
 
     case (4)
-      call tilt_precip_6param_src(tilt, prect, u, v, pmid, ncol, pver, alpha_gw_movmtn, &
-           xpwp_src, Steer_k, Launch_k, p_steer, p_launch, usteer, vsteer)
+      ! tilt_precip_6param_src
+      call tilt_centroid_levels_column(icol, pver, tilt, u, v, pmid, &
+           Steer_k, Launch_k, p_steer, p_launch, usteer, vsteer, valid)
+      flx = 0._kind_phys
+      if (valid) then
+        d_val    = max(tilt(icol, Steer_k), 0._kind_phys)
+        dyn_term = amp_dyn * (d_val / d_ref)**exp_dyn / (1._kind_phys + d_val / d_sat)
+        if (prect(icol) > 0._kind_phys) then
+          conv_term = amp_conv * (prect(icol) / p_ref)**exp_conv
+        else
+          conv_term = 0._kind_phys
+        end if
+        flx = dyn_term + conv_term
+      end if
+      xpwp_src(icol) = alpha_gw_movmtn * flx
 
     case (5)
-      call tilt_precip_cx17_src(tilt, prect, u, v, pmid, delp, ncol, pver, alpha_gw_movmtn, &
-           xpwp_src, Steer_k, Launch_k, p_steer, p_launch, usteer, vsteer)
-
-    case default
-      errflg = 1
-      errmsg = 'gw_movmtn_src: unknown source_type'
-      return
+      ! tilt_precip_cx17_src
+      call tilt_centroid_levels_column(icol, pver, tilt, u, v, pmid, &
+           Steer_k, Launch_k, p_steer, p_launch, usteer, vsteer, valid)
+      flx = 0._kind_phys
+      if (valid) then
+        p_s = max(prect(icol) / p_ref, p_floor)
+        u_s = sqrt(usteer(icol)**2 + vsteer(icol)**2) / u_ref
+        snum = 0._kind_phys
+        sden = 0._kind_phys
+        do k = Steer_k, pver
+          snum = snum + tilt(icol, k) * delp(icol, k)
+        end do
+        do k = Steer_k, pver
+          sden = sden + delp(icol, k)
+        end do
+        d_g = snum / sden / d_ref
+        d_l = max(tilt(icol, Launch_k), 0._kind_phys) / d_ref
+        flx = tau_ref * sqrt((p_s**2 + (u_s * d_g)**2 + d_l) / c0)
+      end if
+      xpwp_src(icol) = alpha_gw_movmtn * flx
 
     end select
 
     !----------------------------------------------------------------------
     ! Optional namelist overrides for steering/launch levels.
-    ! Not applicable to source_type>=3, which derive levels from the flow.
+    ! Not applicable to source types 3-5, which derive levels from the flow.
     !----------------------------------------------------------------------
-    if (source_type < 3) then
-      if (movmtn_klaunch > 0) Launch_k(:ncol) = movmtn_klaunch
-      if (movmtn_ksteer  > 0) Steer_k(:ncol)  = movmtn_ksteer
-      do i = 1, ncol
-        p_steer(i)  = pmid(i, Steer_k(i))
-        p_launch(i) = pmid(i, Launch_k(i))
-        usteer(i)   = u(i, Steer_k(i))
-        vsteer(i)   = v(i, Steer_k(i))
-      end do
+    if (src_type < 3) then
+      if (klaunch_nl > 0) Launch_k = klaunch_nl
+      if (ksteer_nl  > 0) Steer_k  = ksteer_nl
+      p_steer(icol)  = pmid(icol, Steer_k)
+      p_launch(icol) = pmid(icol, Launch_k)
+      usteer(icol)   = u(icol, Steer_k)
+      vsteer(icol)   = v(icol, Steer_k)
     end if
 
     ! Store steering level index as real for history output.
-    do i = 1, ncol
-      steer_level(i) = real(Steer_k(i), kind_phys)
-    end do
+    steer_level(icol) = real(Steer_k, kind_phys)
 
     !----------------------------------------------------------------------
     ! Unit vector at the steering level, then apply (zero) retrograde
-    ! cell motion correction.
+    ! cell motion correction (gw_utils' get_unit_vector).
     !----------------------------------------------------------------------
-    call get_unit_vector(usteer, vsteer, xv_steer, yv_steer, umag_steer)
+    us = usteer(icol)
+    vs = vsteer(icol)
+    umag_steer = sqrt(us*us + vs*vs)
+    if (umag_steer > 0._kind_phys) then
+      xv_steer = us/umag_steer
+      yv_steer = vs/umag_steer
+    else
+      xv_steer = 0._kind_phys
+      yv_steer = 0._kind_phys
+    end if
 
     ! Cell_Retro_Speed is zero in current implementation;
     ! left as a hook for future retrograde motion correction.
-    do i = 1, ncol
-      Cell_Retro_Speed(i) = min(sqrt(usteer(i)**2 + vsteer(i)**2), 0._kind_phys)
-    end do
-    do i = 1, ncol
-      usteer(i) = usteer(i) - xv_steer(i)*Cell_Retro_Speed(i)
-      vsteer(i) = vsteer(i) - yv_steer(i)*Cell_Retro_Speed(i)
-    end do
+    Cell_Retro_Speed = min(sqrt(usteer(icol)**2 + vsteer(icol)**2), 0._kind_phys)
+    usteer(icol) = usteer(icol) - xv_steer*Cell_Retro_Speed
+    vsteer(icol) = vsteer(icol) - yv_steer*Cell_Retro_Speed
 
     !----------------------------------------------------------------------
-    ! Heating depth: first continuously positive heating range from surface.
-    ! For use_gw_movmtn=.true., use Launch_k directly as the top.
+    ! The cell: Launch_k is its top, the surface its bottom.
     !----------------------------------------------------------------------
-    boti = 0
-    topi = 0
+    boti = pver
+    topi = Launch_k
 
-    if (use_gw_movmtn) then
-      boti = pver
-      topi = Launch_k
-    else
-      do k = pver, 1, -1
-        do i = 1, ncol
-          if (boti(i) == 0) then
-            ! Detect if we are outside the maximum range (where z = 20 km).
-            if (zm(i,k) >= 20000._kind_phys) then
-              boti(i) = k
-              topi(i) = k
-              ! First spot where heating rate is positive.
-            else if (netdt(i,k) > 0._kind_phys) then
-              boti(i) = k
-            end if
-          else if (topi(i) == 0) then
-            if (zm(i,k) >= 20000._kind_phys .or. &
-                .not.(netdt(i,k) > 0._kind_phys)) topi(i) = k
-          end if
-        end do
-        if (all(topi /= 0)) exit
-      end do
-    end if
-
-    hdepth = [((zm(i,topi(i)) - zm(i,boti(i))), i=1, ncol)]
-    hd_idx = index_of_nearest(hdepth, desc%hd)
-    where (hdepth < max(desc%min_hdepth, desc%hd(1))) hd_idx = 0
-
-    ! Maximum heating rate in the convective layer.
-    do k = minval(topi), maxval(boti)
-      where (k >= topi .and. k <= boti) q0 = max(q0, netdt(:,k))
-    end do
-    q0 = q0 * CF
-    qj = gravit/rair * q0
+    hdepth(icol) = zm(icol, topi) - zm(icol, boti)
 
     !----------------------------------------------------------------------
     ! Cell speed and wave-relative winds.
     !----------------------------------------------------------------------
-    CS = sqrt(usteer**2 + vsteer**2)
+    CS(icol) = sqrt(usteer(icol)**2 + vsteer(icol)**2)
 
-    ! -----------------------------------------------------------
-    ! Calculate winds in reference frame of wave (uwavef,vwavef).
-    ! This is like "(U-c)" in GW literature, where U and c are in
-    ! ground-based speeds in a plane perpendicular to wave fronts.
-    !------------------------------------------------------------
-    do i = 1, ncol
-      do k = 1, pver
-        uwavef(i,k) = u(i,k) - usteer(i)
-        vwavef(i,k) = v(i,k) - vsteer(i)
-      end do
-    end do
+    ! Wave relative wind at source level (u - usteer, v - vsteer at topi):
+    ! orientation of the wave and direction of the drag force.
+    udiff = u(icol, topi) - usteer(icol)
+    vdiff = v(icol, topi) - vsteer(icol)
 
-    !----------------------------------------------------------
-    ! Wave relative wind at source level. This determines
-    ! orientation of wave in the XY plane, and therefore the
-    ! direction in which force from dissipating GW will be
-    ! applied.
-    !----------------------------------------------------------
-    do i = 1, ncol
-      udiff(i) = uwavef(i, topi(i))
-      vdiff(i) = vwavef(i, topi(i))
-    end do
-
-    !-----------------------------------------------------------
     ! Unit vector components (xv,yv) in direction of wavevector
-    ! i.e., in which force will be applied
-    !-----------------------------------------------------------
-    call get_unit_vector(udiff, vdiff, xv, yv, ubisrc)
+    ubisrc = sqrt(udiff*udiff + vdiff*vdiff)
+    if (ubisrc > 0._kind_phys) then
+      xvi = udiff/ubisrc
+      yvi = vdiff/ubisrc
+    else
+      xvi = 0._kind_phys
+      yvi = 0._kind_phys
+    end if
 
     ! Project midpoint wave-relative winds onto the wavevector direction.
     do k = 1, pver
-      ubm(:,k) = dot_2d(uwavef(:,k), vwavef(:,k), xv, yv)
+      ubm(icol, k) = (u(icol, k) - usteer(icol))*xvi + (v(icol, k) - vsteer(icol))*yvi
     end do
 
     ! Ensure source-level on-crest wind is positive; flip sign if needed.
-    do i = 1, ncol
-      ubmsrc(i) = ubm(i, topi(i))
-    end do
+    ubmsrc = ubm(icol, topi)
+    sgn = sign(1._kind_phys, ubmsrc)
     do k = 1, pver
-      do i = 1, ncol
-        ubm(i,k) = sign(1._kind_phys, ubmsrc(i)) * ubm(i,k)
-      end do
+      ubm(icol, k) = sgn * ubm(icol, k)
     end do
-    do i = 1, ncol
-      xv(i) = sign(1._kind_phys, ubmsrc(i)) * xv(i)
-      yv(i) = sign(1._kind_phys, ubmsrc(i)) * yv(i)
-    end do
+    xv(icol) = sgn * xvi
+    yv(icol) = sgn * yvi
 
     ! Compute the interface wind projection by averaging the midpoint winds.
-    ! (both same wind profile,
-    ! just at different points of the grid)
-    ubi(:,1)      = ubm(:,1)
-    ubi(:,2:pver) = midpoint_interp(ubm)
-    ! Use the bottom level wind at the bottom interface (otherwise unset).
-    ubi(:,pver+1) = ubm(:,pver)
-
-    ! Wind for lookup table: wave-relative wind at top of cell.
-    do i = 1, ncol
-      ut(i) = ubm(i, topi(i))
-      uh(i) = ut(i) - CS(i)
+    ubi(icol, 1) = ubm(icol, 1)
+    do k = 1, pver - 1
+      ubi(icol, k + 1) = 0.5_kind_phys*(ubm(icol, k) + ubm(icol, k + 1))
     end do
+    ! Use the bottom level wind at the bottom interface (otherwise unset).
+    ubi(icol, pver + 1) = ubm(icol, pver)
 
     ! Phase speeds are zero in the cell-relative frame.
-    c(:,0) = 0._kind_phys
+    c(icol, 0) = 0._kind_phys
 
-    !----------------------------------------------------------------------
-    ! Assign GW momentum flux (tau) at the source level.
-    !----------------------------------------------------------------------
-    do i = 1, ncol
-      if (use_gw_movmtn) then
-        tau(i, 0, topi(i)+1) = xpwp_src(i)
-      else
-        if (hd_idx(i) > 0) then
-          uhmm_idx = index_of_nearest(uh, desc%uh)
-          taumm(i) = abs(desc%mfcc(hd_idx(i), uhmm_idx(i), 0))
-          taumm(i) = taumm(i) * qj(i)*qj(i) / AL / 1000._kind_phys
-          taumm(i) = -sign(taumm(i), CS(i))
-          c0(i,:)    = CS(i)
-          c_idx(i,:) = index_of_nearest(c0(i,:), c(i,:))
-          tau(i, c_idx(i,:), topi(i):topi(i)+1) = taumm(i)
-        end if
-      end if
-    end do
+    ! GW momentum flux (tau) at the source level.
+    tau(icol, 0, topi + 1) = xpwp_src(icol)
 
-    src_level  = topi
-    tend_level = topi
+    src_level(icol)  = topi
+    tend_level(icol) = topi
 
-  end subroutine gw_movmtn_src
+  end subroutine gw_movmtn_src_column
 
 !==========================================================================
 
-  subroutine tilt_centroid_levels(tilt, u, v, pmid, ncol, pver, &
+  subroutine tilt_centroid_levels_column(icol, pver, tilt, u, v, pmid, &
        steering_level, launch_level, p_steer, p_launch, usteer, vsteer, valid)
   !------------------------------------------------------------------------
-  ! Flow-dependent steering and launch levels shared by source_type 3-5.
+  ! Flow-dependent steering and launch levels shared by source_type 3-5,
+  ! for column icol.
   !
   ! 1. Centroid of |tilt| in pressure space gives steering and launch
-  !    levels (see vorticity_centroid_levels).
+  !    levels (see vorticity_centroid_levels_column).
   ! 2. Sentinel handling: if the centroid search fails (returns -1),
   !    valid=.false. and levels fall back to safe values so downstream
   !    code is never handed an out-of-bounds index. Callers must zero
@@ -766,242 +797,46 @@ contains
   ! with k. Therefore launch_level < steering_level in index space
   ! (launch is higher altitude = lower pressure = smaller k).
   !------------------------------------------------------------------------
-    integer,         intent(in)  :: ncol, pver
-    real(kind_phys), intent(in)  :: tilt(ncol,pver)
-    real(kind_phys), intent(in)  :: u(ncol,pver), v(ncol,pver)
-    real(kind_phys), intent(in)  :: pmid(ncol,pver)
-    integer,         intent(out) :: steering_level(ncol), launch_level(ncol)
-    real(kind_phys), intent(out) :: p_steer(ncol), p_launch(ncol)
-    real(kind_phys), intent(out) :: usteer(ncol), vsteer(ncol)
-    logical,         intent(out) :: valid(ncol)
+    !$acc routine seq
+    integer,         intent(in)    :: icol, pver
+    real(kind_phys), intent(in)    :: tilt(:,:)
+    real(kind_phys), intent(in)    :: u(:,:), v(:,:)
+    real(kind_phys), intent(in)    :: pmid(:,:)
+    integer,         intent(out)   :: steering_level, launch_level
+    real(kind_phys), intent(inout) :: p_steer(:), p_launch(:)
+    real(kind_phys), intent(inout) :: usteer(:), vsteer(:)
+    logical,         intent(out)   :: valid
 
     ! Pressure bounds for centroid search [Pa]: 0 (TOA) to 800 hPa (excl. BL).
     real(kind_phys), parameter :: p_min_centroid = 0._kind_phys
     real(kind_phys), parameter :: p_max_centroid = 80000._kind_phys
 
-    integer         :: i
-
-    call vorticity_centroid_levels(tilt, pmid, ncol, pver, &
+    call vorticity_centroid_levels_column(icol, pver, tilt, pmid, &
          p_min_centroid, p_max_centroid, &
          steering_level, launch_level)
 
-    do i = 1, ncol
-      valid(i) = steering_level(i) >= 2 .and. launch_level(i) >= 2 .and. &
-                 steering_level(i) > launch_level(i)
-      if (.not. valid(i)) then
-        steering_level(i) = 2
-        launch_level(i)   = 1
-      end if
-      p_steer(i)  = pmid(i, steering_level(i))
-      p_launch(i) = pmid(i, launch_level(i))
-      usteer(i)   = u(i, steering_level(i))
-      vsteer(i)   = v(i, steering_level(i))
-    end do
+    valid = steering_level >= 2 .and. launch_level >= 2 .and. &
+            steering_level > launch_level
+    if (.not. valid) then
+      steering_level = 2
+      launch_level   = 1
+    end if
+    p_steer(icol)  = pmid(icol, steering_level)
+    p_launch(icol) = pmid(icol, launch_level)
+    usteer(icol)   = u(icol, steering_level)
+    vsteer(icol)   = v(icol, steering_level)
 
-  end subroutine tilt_centroid_levels
+  end subroutine tilt_centroid_levels_column
 
 !==========================================================================
 
-  subroutine tilt_dyn_src(tilt, u, v, pmid, delp, ncol, pver, alpha_gw_movmtn, &
-       xpwp_src, steering_level, launch_level, p_steer, p_launch, &
-       usteer, vsteer)
-  !------------------------------------------------------------------------
-  ! source_type=3: flow-dependent GW source using the tilt field.
-  !
-  ! Source flux = pressure-weighted mean tilt between launch and steering
-  ! levels, scaled by alpha_gw_movmtn and scale_factor. Zero where the
-  ! centroid search failed.
-  !------------------------------------------------------------------------
-    integer,         intent(in)  :: ncol, pver
-    real(kind_phys), intent(in)  :: tilt(ncol,pver)
-    real(kind_phys), intent(in)  :: u(ncol,pver), v(ncol,pver)
-    real(kind_phys), intent(in)  :: pmid(ncol,pver)
-    real(kind_phys), intent(in)  :: delp(ncol,pver)
-    real(kind_phys), intent(in)  :: alpha_gw_movmtn
-    real(kind_phys), intent(out) :: xpwp_src(ncol)
-    integer,         intent(out) :: steering_level(ncol), launch_level(ncol)
-    real(kind_phys), intent(out) :: p_steer(ncol), p_launch(ncol)
-    real(kind_phys), intent(out) :: usteer(ncol), vsteer(ncol)
-
-    ! Dimensional scale factor: converts tilt [s-2] to flux [Pa].
-    real(kind_phys), parameter :: scale_factor = 1.e6_kind_phys
-
-    logical :: valid(ncol)
-    integer :: i, ks, kl
-
-    call tilt_centroid_levels(tilt, u, v, pmid, ncol, pver, &
-         steering_level, launch_level, p_steer, p_launch, usteer, vsteer, valid)
-
-    xpwp_src = 0._kind_phys
-    do i = 1, ncol
-      if (valid(i)) then
-        ks = steering_level(i)
-        kl = launch_level(i)
-        xpwp_src(i) = sum(tilt(i, kl:ks) * delp(i, kl:ks)) / sum(delp(i, kl:ks))
-      end if
-    end do
-
-    xpwp_src = alpha_gw_movmtn * scale_factor * xpwp_src
-
-  end subroutine tilt_dyn_src
-
-!==========================================================================
-
-  subroutine tilt_precip_6param_src(tilt, prect, u, v, pmid, ncol, pver, &
-       alpha_gw_movmtn, xpwp_src, steering_level, launch_level, p_steer, p_launch, &
-       usteer, vsteer)
-  !------------------------------------------------------------------------
-  ! source_type=4: six-parameter tilt + precipitation source (Aug 2026).
-  !
-  !   tau = A * (D/D_ref)**a / (1 + D/D0)  +  B * (P/P_ref)**b      [Pa]
-  !
-  !   D = tilt at the steering level [s-2]
-  !   P = total precipitation rate (PRECT) [m s-1]; term is zero for P<=0
-  !
-  ! Fit provenance: DYAMOND 3.75km, SH low-orography sample, target =
-  ! launch-level momentum flux [Pa], gaussian sigma=2 spatial smoothing,
-  ! background y0 fixed at 0. NH transfer r = 0.680 (log space).
-  !
-  ! (A, a, D0) lie on a near-degenerate ridge of the fit: only their
-  ! combination over the data's D range is constrained. Do not adjust
-  ! them individually; retune only by scaling the whole term.
-  !
-  ! alpha_gw_movmtn is applied even though amplitudes are from fit.
-  !------------------------------------------------------------------------
-    integer,         intent(in)  :: ncol, pver
-    real(kind_phys), intent(in)  :: tilt(ncol,pver)
-    real(kind_phys), intent(in)  :: prect(ncol)
-    real(kind_phys), intent(in)  :: u(ncol,pver), v(ncol,pver)
-    real(kind_phys), intent(in)  :: pmid(ncol,pver)
-    real(kind_phys), intent(in)  :: alpha_gw_movmtn
-    real(kind_phys), intent(out) :: xpwp_src(ncol)
-    integer,         intent(out) :: steering_level(ncol), launch_level(ncol)
-    real(kind_phys), intent(out) :: p_steer(ncol), p_launch(ncol)
-    real(kind_phys), intent(out) :: usteer(ncol), vsteer(ncol)
-
-    ! Reference scales.
-    real(kind_phys), parameter :: d_ref = 3.0e-7_kind_phys   ! [s-2]
-    real(kind_phys), parameter :: p_ref = 3.0e-8_kind_phys   ! [m s-1]
-    ! Fitted parameters (full precision from the offline fit).
-    ! Note: Fortran is case-insensitive, so amplitude and exponent
-    ! must not share a name differing only in case.
-    real(kind_phys), parameter :: amp_dyn  = 0.04711152158568395_kind_phys    ! A  [Pa]
-    real(kind_phys), parameter :: exp_dyn  = 1.5531341808742138_kind_phys     ! a
-    real(kind_phys), parameter :: d_sat    = 3.3441793280327056e-8_kind_phys  ! D0 [s-2]
-    real(kind_phys), parameter :: amp_conv = 0.0015998584303703752_kind_phys  ! B  [Pa]
-    real(kind_phys), parameter :: exp_conv = 1.2180494513801556_kind_phys     ! b
-
-    logical         :: valid(ncol)
-    real(kind_phys) :: d_val, dyn_term, conv_term
-    integer         :: i
-
-    call tilt_centroid_levels(tilt, u, v, pmid, ncol, pver, &
-         steering_level, launch_level, p_steer, p_launch, usteer, vsteer, valid)
-
-    xpwp_src = 0._kind_phys
-    do i = 1, ncol
-      if (.not. valid(i)) cycle
-
-      d_val    = max(tilt(i, steering_level(i)), 0._kind_phys)
-      dyn_term = amp_dyn * (d_val / d_ref)**exp_dyn / (1._kind_phys + d_val / d_sat)
-
-      if (prect(i) > 0._kind_phys) then
-        conv_term = amp_conv * (prect(i) / p_ref)**exp_conv
-      else
-        conv_term = 0._kind_phys
-      end if
-
-      xpwp_src(i) = dyn_term + conv_term
-    end do
-    !-------------------
-    ! Tuning is always
-    ! required
-    !-------------------
-    xpwp_src = alpha_gw_movmtn * xpwp_src
-
-  end subroutine tilt_precip_6param_src
-
-!==========================================================================
-
-  subroutine tilt_precip_cx17_src(tilt, prect, u, v, pmid, delp, ncol, pver, &
-       alpha_gw_movmtn, xpwp_src, steering_level, launch_level, p_steer, p_launch, &
-       usteer, vsteer)
-  !------------------------------------------------------------------------
-  ! source_type=5: PySR equation-discovery source, complexity 17
-  ! (front_full_both.json).
-  !
-  !   tau = tau_ref * sqrt( (P**2 + (Us*Dg)**2 + Dl) / c0 )          [Pa]
-  !
-  ! with scaled inputs
-  !   P  = max(PRECT/p_ref, p_floor)            (PySR dry-column floor)
-  !   Us = |V(steering level)| / u_ref
-  !   Dg = delp-weighted mean tilt from the steering level down to the
-  !        surface (k = steering_level..pver), / d_ref
-  !   Dl = tilt at the launch level / d_ref
-  !
-  ! Fit provenance: trained on both hemispheres (time-blocked 70/30
-  ! split), sigma=2 smoothing; SH-test r = 0.678, NH r = 0.677. c0 is
-  ! the only fitted constant; the reference scales were fixed a priori.
-  !
-  ! alpha_gw_movmtn is applied even though amplitude is from fit.
-  !------------------------------------------------------------------------
-    integer,         intent(in)  :: ncol, pver
-    real(kind_phys), intent(in)  :: tilt(ncol,pver)
-    real(kind_phys), intent(in)  :: prect(ncol)
-    real(kind_phys), intent(in)  :: u(ncol,pver), v(ncol,pver)
-    real(kind_phys), intent(in)  :: pmid(ncol,pver)
-    real(kind_phys), intent(in)  :: delp(ncol,pver)
-    real(kind_phys), intent(in)  :: alpha_gw_movmtn
-    real(kind_phys), intent(out) :: xpwp_src(ncol)
-    integer,         intent(out) :: steering_level(ncol), launch_level(ncol)
-    real(kind_phys), intent(out) :: p_steer(ncol), p_launch(ncol)
-    real(kind_phys), intent(out) :: usteer(ncol), vsteer(ncol)
-
-    ! Reference scales (fixed before the search).
-    real(kind_phys), parameter :: tau_ref = 4.68e-3_kind_phys  ! [Pa]
-    real(kind_phys), parameter :: p_ref   = 3.0e-8_kind_phys   ! [m s-1]
-    real(kind_phys), parameter :: u_ref   = 10._kind_phys      ! [m s-1]
-    real(kind_phys), parameter :: d_ref   = 3.0e-7_kind_phys   ! [s-2]
-    real(kind_phys), parameter :: p_floor = 1.0e-4_kind_phys   ! scaled P floor
-    ! Fitted constant.
-    real(kind_phys), parameter :: c0      = 2.357_kind_phys
-
-    logical         :: valid(ncol)
-    real(kind_phys) :: p_s, u_s, d_g, d_l
-    integer         :: i, ks, kl
-
-    call tilt_centroid_levels(tilt, u, v, pmid, ncol, pver, &
-         steering_level, launch_level, p_steer, p_launch, usteer, vsteer, valid)
-
-    xpwp_src = 0._kind_phys
-    do i = 1, ncol
-      if (.not. valid(i)) cycle
-      ks = steering_level(i)
-      kl = launch_level(i)
-
-      p_s = max(prect(i) / p_ref, p_floor)
-      u_s = sqrt(usteer(i)**2 + vsteer(i)**2) / u_ref
-      d_g = sum(tilt(i, ks:pver) * delp(i, ks:pver)) / sum(delp(i, ks:pver)) / d_ref
-      d_l = max(tilt(i, kl), 0._kind_phys) / d_ref
-
-      xpwp_src(i) = tau_ref * sqrt((p_s**2 + (u_s * d_g)**2 + d_l) / c0)
-    end do
-    !-------------------
-    ! Tuning is always
-    ! required
-    !-------------------
-    xpwp_src = alpha_gw_movmtn * xpwp_src
-    
-  end subroutine tilt_precip_cx17_src
-
-!==========================================================================
-
-  subroutine vorticity_centroid_levels(weight, p, ncol, pver, &
+  subroutine vorticity_centroid_levels_column(icol, pver, weight, p, &
        p_min, p_max, &
        steering_level, launch_level)
   !------------------------------------------------------------------------
   ! Derive steering and launch level indices from a weight profile
-  ! (typically |vorticity| or tilt) via two successive centroid passes.
+  ! (typically |vorticity| or tilt) via two successive centroid passes,
+  ! for column icol.
   !
   ! Pass 1 — steering level: centroid of weight over the full column
   !           within [p_min, p_max] (pressure bounds, Pa).
@@ -1010,87 +845,101 @@ contains
   !
   ! p is the vertical coordinate for the centroid; callers pass pmid [Pa].
   !------------------------------------------------------------------------
-    integer,         intent(in)  :: ncol, pver
-    real(kind_phys), intent(in)  :: weight(ncol,pver)
-    real(kind_phys), intent(in)  :: p(ncol,pver)
+    !$acc routine seq
+    integer,         intent(in)  :: icol, pver
+    real(kind_phys), intent(in)  :: weight(:,:)
+    real(kind_phys), intent(in)  :: p(:,:)
     real(kind_phys), intent(in)  :: p_min, p_max
-    integer,         intent(out) :: steering_level(ncol), launch_level(ncol)
+    integer,         intent(out) :: steering_level, launch_level
 
-    real(kind_phys) :: abswgt(ncol,pver), w_top(ncol,pver)
-    real(kind_phys) :: z_cent(ncol), z_top(ncol)
-    integer         :: i
-
-    abswgt = abs(weight)
+    ! Levels of the |weight| profile set to zero (pass 2): kzero..pver.
+    integer :: kzero
 
     ! Pass 1: full-column centroid (BL excluded via p_max pressure bound).
-    call weighted_centroid(abswgt, p, ncol, pver, p_min, p_max, &
-                            z_cent, steering_level)
+    call weighted_centroid_column(icol, pver, weight, p, p_min, p_max, pver + 1, &
+                                  steering_level)
 
-    ! Pass 2: centroid of levels above the steering level.
-    w_top = abswgt
-    do i = 1, ncol
-      if (steering_level(i) > 0) then
-        w_top(i, steering_level(i):pver) = 0._kind_phys
-      else
-        w_top(i,:) = 0._kind_phys  ! propagate failure from pass 1
-      end if
-    end do
+    ! Pass 2: centroid of levels above the steering level (all levels zero
+    ! if pass 1 failed: propagate the failure).
+    if (steering_level > 0) then
+      kzero = steering_level
+    else
+      kzero = 1
+    end if
 
-    call weighted_centroid(w_top, p, ncol, pver, &
-                            -huge(1._kind_phys), huge(1._kind_phys), &
-                            z_top, launch_level)
+    call weighted_centroid_column(icol, pver, weight, p, &
+                                  -huge(1._kind_phys), huge(1._kind_phys), kzero, &
+                                  launch_level)
 
-  end subroutine vorticity_centroid_levels
+  end subroutine vorticity_centroid_levels_column
 
 !==========================================================================
 
-  subroutine weighted_centroid(w, z, ncol, pver, z_min, z_max, z_centroid, k_centroid)
+  subroutine weighted_centroid_column(icol, pver, w, z, z_min, z_max, kzero, k_centroid)
   !------------------------------------------------------------------------
-  ! Per-column centroid of a positive-definite weight profile:
+  ! Centroid of the profile |w| for column icol:
   !
   !     z_centroid = integral( z*w dz ) / integral( w dz )
   !
-  ! restricted to z_min <= z <= z_max. Integration is trapezoidal.
-  ! Sentinel on failure: z_centroid = -1, k_centroid = -1.
+  ! restricted to z_min <= z <= z_max, with |w| set to zero at levels
+  ! kzero..pver. Integration is trapezoidal. k_centroid is the first level
+  ! nearest the centroid (minloc). Sentinel on failure: k_centroid = -1.
   !------------------------------------------------------------------------
-    integer,         intent(in)  :: ncol, pver
-    real(kind_phys), intent(in)  :: w(ncol,pver), z(ncol,pver)
+    !$acc routine seq
+    integer,         intent(in)  :: icol, pver
+    real(kind_phys), intent(in)  :: w(:,:), z(:,:)
     real(kind_phys), intent(in)  :: z_min, z_max
-    real(kind_phys), intent(out) :: z_centroid(ncol)
-    integer,         intent(out) :: k_centroid(ncol)
+    integer,         intent(in)  :: kzero
+    integer,         intent(out) :: k_centroid
 
-    real(kind_phys) :: wi(pver), zi(pver)
-    real(kind_phys) :: num, denom
-    integer         :: i, k
+    real(kind_phys) :: num, denom, z_centroid, dmin, d
+    real(kind_phys) :: wk, wk1, zk, zk1
+    integer         :: k
 
-    do i = 1, ncol
-      zi = z(i,:)
-      wi = w(i,:)
-      where (zi < z_min .or. zi > z_max) wi = 0._kind_phys
-
-      num   = 0._kind_phys
-      denom = 0._kind_phys
-      do k = 1, pver-1
-        num   = num   + 0.5_kind_phys*(zi(k)*wi(k) + zi(k+1)*wi(k+1)) * (zi(k+1) - zi(k))
-        denom = denom + 0.5_kind_phys*(      wi(k) +         wi(k+1)) * (zi(k+1) - zi(k))
-      end do
-
-      if (denom /= 0._kind_phys) then
-        z_centroid(i) = num / denom
-        k_centroid(i) = minloc(abs(zi - z_centroid(i)), dim=1)
+    num   = 0._kind_phys
+    denom = 0._kind_phys
+    ! |w| at level 1 (zero at kzero..pver and outside [z_min, z_max])
+    zk = z(icol, 1)
+    if (1 >= kzero .or. zk < z_min .or. zk > z_max) then
+      wk = 0._kind_phys
+    else
+      wk = abs(w(icol, 1))
+    end if
+    do k = 1, pver - 1
+      zk1 = z(icol, k + 1)
+      if (k + 1 >= kzero .or. zk1 < z_min .or. zk1 > z_max) then
+        wk1 = 0._kind_phys
       else
-        z_centroid(i) = -1._kind_phys
-        k_centroid(i) = -1
+        wk1 = abs(w(icol, k + 1))
       end if
+      num   = num   + 0.5_kind_phys*(zk*wk + zk1*wk1) * (zk1 - zk)
+      denom = denom + 0.5_kind_phys*(   wk +     wk1) * (zk1 - zk)
+      wk = wk1
+      zk = zk1
     end do
 
-  end subroutine weighted_centroid
+    if (denom /= 0._kind_phys) then
+      z_centroid = num / denom
+      k_centroid = 1
+      dmin = abs(z(icol, 1) - z_centroid)
+      do k = 2, pver
+        d = abs(z(icol, k) - z_centroid)
+        if (d < dmin) then
+          dmin = d
+          k_centroid = k
+        end if
+      end do
+    else
+      k_centroid = -1
+    end if
+
+  end subroutine weighted_centroid_column
 
 !==========================================================================
 
-  subroutine compute_tilt(u, v, zeta, zm, ncol, pver, tilt)
+  subroutine compute_tilt_column(icol, pver, u, v, zeta, zm, tilt)
   !------------------------------------------------------------------------
-  ! Tilting term magnitude:
+  ! Tilting term magnitude for column icol:
   !
   !   tilt(i,k) = |zeta(i,k)| * sqrt( (du/dz)^2 + (dv/dz)^2 )
   !
@@ -1098,91 +947,36 @@ contains
   ! one-sided at k=1 (TOA) and k=pver (surface).
   ! CAM ordering: k=1 TOA, zm decreases with k.
   !------------------------------------------------------------------------
-    integer,         intent(in)  :: ncol, pver
-    real(kind_phys), intent(in)  :: u(ncol,pver), v(ncol,pver)
-    real(kind_phys), intent(in)  :: zeta(ncol,pver)
-    real(kind_phys), intent(in)  :: zm(ncol,pver)
-    real(kind_phys), intent(out) :: tilt(ncol,pver)
+    !$acc routine seq
+    integer,         intent(in)    :: icol, pver
+    real(kind_phys), intent(in)    :: u(:,:), v(:,:)
+    real(kind_phys), intent(in)    :: zeta(:,:)
+    real(kind_phys), intent(in)    :: zm(:,:)
+    real(kind_phys), intent(inout) :: tilt(:,:)
 
     real(kind_phys) :: uz, vz, dz
-    integer         :: i, k
+    integer         :: k
 
-    do i = 1, ncol
-      ! Top boundary (one-sided).
-      dz        = zm(i,1) - zm(i,2)
-      uz        = (u(i,1) - u(i,2)) / dz
-      vz        = (v(i,1) - v(i,2)) / dz
-      tilt(i,1) = abs(zeta(i,1)) * sqrt(uz**2 + vz**2)
+    ! Top boundary (one-sided).
+    dz           = zm(icol,1) - zm(icol,2)
+    uz           = (u(icol,1) - u(icol,2)) / dz
+    vz           = (v(icol,1) - v(icol,2)) / dz
+    tilt(icol,1) = abs(zeta(icol,1)) * sqrt(uz**2 + vz**2)
 
-      ! Interior: centred differences spanning two layers.
-      do k = 2, pver-1
-        dz        = zm(i,k-1) - zm(i,k+1)
-        uz        = (u(i,k-1) - u(i,k+1)) / dz
-        vz        = (v(i,k-1) - v(i,k+1)) / dz
-        tilt(i,k) = abs(zeta(i,k)) * sqrt(uz**2 + vz**2)
-      end do
-
-      ! Bottom boundary (one-sided).
-      dz           = zm(i,pver-1) - zm(i,pver)
-      uz           = (u(i,pver-1) - u(i,pver)) / dz
-      vz           = (v(i,pver-1) - v(i,pver)) / dz
-      tilt(i,pver) = abs(zeta(i,pver)) * sqrt(uz**2 + vz**2)
+    ! Interior: centred differences spanning two layers.
+    do k = 2, pver-1
+      dz           = zm(icol,k-1) - zm(icol,k+1)
+      uz           = (u(icol,k-1) - u(icol,k+1)) / dz
+      vz           = (v(icol,k-1) - v(icol,k+1)) / dz
+      tilt(icol,k) = abs(zeta(icol,k)) * sqrt(uz**2 + vz**2)
     end do
 
-  end subroutine compute_tilt
+    ! Bottom boundary (one-sided).
+    dz              = zm(icol,pver-1) - zm(icol,pver)
+    uz              = (u(icol,pver-1) - u(icol,pver)) / dz
+    vz              = (v(icol,pver-1) - v(icol,pver)) / dz
+    tilt(icol,pver) = abs(zeta(icol,pver)) * sqrt(uz**2 + vz**2)
 
-!==========================================================================
-  subroutine shcu_flux_src(xpwp_shcu, ncol, pverx, alpha_gw_movmtn, &
-       xpwp_src, steering_level, launch_level)
-  !------------------------------------------------------------------------
-  ! GW source from ShCu/PBL momentum flux. Fixed steering/launch levels.
-  !------------------------------------------------------------------------
-    integer,         intent(in)  :: ncol, pverx
-    real(kind_phys), intent(in)  :: xpwp_shcu(:,:)
-    real(kind_phys), intent(in)  :: alpha_gw_movmtn
-    real(kind_phys), intent(out) :: xpwp_src(ncol)
-    integer,         intent(out) :: steering_level(ncol), launch_level(ncol)
-
-    integer :: k, nlayers
-
-    steering_level(:ncol) = (pverx-1) - 5
-    launch_level(:ncol)   = steering_level - 10
-
-    nlayers    = 5
-    xpwp_src   = 0._kind_phys
-    do k = 0, nlayers-1
-      xpwp_src(:) = xpwp_src(:) + xpwp_shcu(:, pverx-k)
-    end do
-    xpwp_src = alpha_gw_movmtn * xpwp_src / real(nlayers, kind_phys)
-
-  end subroutine shcu_flux_src
-
-!==========================================================================
-  subroutine vorticity_flux_src(vorticity, ncol, pverx, alpha_gw_movmtn, &
-       vort_src, steering_level, launch_level)
-  !------------------------------------------------------------------------
-  ! GW source from near-surface vorticity. Fixed steering/launch levels.
-  !------------------------------------------------------------------------
-    integer,         intent(in)  :: ncol, pverx
-    real(kind_phys), intent(in)  :: vorticity(ncol,pverx)
-    real(kind_phys), intent(in)  :: alpha_gw_movmtn
-    real(kind_phys), intent(out) :: vort_src(ncol)
-    integer,         intent(out) :: steering_level(ncol), launch_level(ncol)
-
-    ! scales vorticity amp to u'w' in CLUBB
-    real(kind_phys), parameter :: scale_factor = 1.e4_kind_phys
-    integer :: k, nlayers
-
-    steering_level(:ncol) = pverx - 20
-    launch_level(:ncol)   = steering_level - 10
-
-    nlayers  = 10
-    vort_src = 0._kind_phys
-    do k = 0, nlayers-1
-      vort_src(:) = vort_src(:) + scale_factor * abs(vorticity(:, pverx-k))
-    end do
-    vort_src = alpha_gw_movmtn * vort_src / real(nlayers, kind_phys)
-
-  end subroutine vorticity_flux_src
+  end subroutine compute_tilt_column
 
 end module gravity_wave_drag_moving_mountain

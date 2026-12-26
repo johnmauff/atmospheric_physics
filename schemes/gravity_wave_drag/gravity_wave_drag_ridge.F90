@@ -70,6 +70,12 @@ module gravity_wave_drag_ridge
   ! anisotropic ridge fields
   integer, parameter :: prdg = 16
 
+  ! Module settings used in device code (set in gravity_wave_drag_ridge_init,
+  ! update device at its end).
+  !$acc declare create(do_divstream, C_BetaMax_DS, C_GammaMax, Frx0, Frx1, C_BetaMax_SM, Fr_c)
+  !$acc declare create(gw_rdg_do_vdiff, orohmin, orovmin, orostratmin, orom2min)
+  !$acc declare create(do_smooth_regimes, do_adjust_tauoro, do_backward_compat)
+
 contains
 
 !> \section arg_table_gravity_wave_drag_ridge_init Argument Table
@@ -139,6 +145,10 @@ contains
     orom2min = gw_rdg_orom2min_nl
     gw_rdg_do_vdiff = gw_rdg_do_vdiff_nl
 
+    !$acc update device(do_divstream, C_BetaMax_DS, C_GammaMax, Frx0, Frx1, C_BetaMax_SM, Fr_c)
+    !$acc update device(gw_rdg_do_vdiff, orohmin, orovmin, orostratmin, orom2min)
+    !$acc update device(do_smooth_regimes, do_adjust_tauoro, do_backward_compat)
+
   end subroutine gravity_wave_drag_ridge_init
 
 !> \section arg_table_gravity_wave_drag_ridge_beta_init Argument Table
@@ -173,7 +183,7 @@ contains
     ncol, pver, pcnst, &
     nrdg, &
     dt, pi, cpair, rair, &
-    vramp, p, &
+    vramp, pint, &
     n_rdg_beta, &
     u, v, t, q, dse, &
     piln, zm, zi, &
@@ -188,8 +198,6 @@ contains
     utgw, vtgw, ttgw, &
     q_tend, s_tend, u_tend, v_tend, flx_heat, errmsg, errflg)
 
-    use coords_1d, only: coords1d
-
     ! Input arguments
     integer,             intent(in)    :: pver
     integer,             intent(in)    :: ncol
@@ -201,7 +209,7 @@ contains
     real(kind_phys),     intent(in)    :: rair                ! gas_constant_of_dry_air [J kg-1 K-1]
 
     real(kind_phys),     intent(in)    :: vramp(:)            ! Vertical tapering function [1]
-    type(coords1d),      intent(in)    :: p                   ! Pressure coordinates, coords1d
+    real(kind_phys),     intent(in)    :: pint(:, :)          ! Air pressure at interfaces [Pa]
 
     integer,             intent(in)    :: n_rdg_beta          ! Number of meso-Beta ridges (per gridbox) to invoke [count]
 
@@ -261,59 +269,64 @@ contains
     errmsg = ''
     errflg = 0
 
+    ! present-or-copy clauses: no transfer when the cap keeps the arrays on the device
+    !$acc data copyin(pint, vramp, u, v, t, q, dse, piln, zi, nm, ni, rhoi, kvt_gw, &
+    !$acc             gbxar, isovar, isowgt, hwdth, clngt, mxdis, anixy, angll) &
+    !$acc      copy(q_tend, s_tend, u_tend, v_tend) &
+    !$acc      copyout(flx_heat, taurx, taury, tauardgx, tauardgy, utgw, vtgw, ttgw)
+
     call gw_rdg_calc(band_oro          = band_oro, &
-                     vramp             = vramp(:), &
-                     type              = 'BETA ', &
+                     vramp             = vramp, &
                      pver              = pver, &
                      ncol              = ncol, &
                      pcnst             = pcnst, &
-                     prdg              = prdg, &
                      n_rdg             = n_rdg_beta, &
                      dt                = dt, &
                      pi                = pi, &
                      cpair             = cpair, &
                      rair              = rair, &
-                     u                 = u(:, :), &
-                     v                 = v(:, :), &
-                     t                 = t(:, :), &
-                     p                 = p, &
-                     piln              = piln(:, :), &
-                     zm                = zm(:, :), &
-                     zi                = zi(:, :), &
-                     nm                = nm(:, :), &
-                     ni                = ni(:, :), &
-                     rhoi              = rhoi(:, :), &
-                     kvtt              = kvt_gw(:, :), &
-                     q                 = q(:, :, :), &
-                     dse               = dse(:, :), &
+                     u                 = u, &
+                     v                 = v, &
+                     t                 = t, &
+                     pint              = pint, &
+                     piln              = piln, &
+                     zi                = zi, &
+                     nm                = nm, &
+                     ni                = ni, &
+                     rhoi              = rhoi, &
+                     kvtt              = kvt_gw, &
+                     q                 = q, &
+                     dse               = dse, &
                      effgw_rdg         = gwcli_rdg_beta, &
                      effgw_rdg_max     = gwcli_rdg_beta_max, &
                      effgw_rdg_resid   = effgw_rdg_resid, &
                      luse_gw_rdg_resid = use_gw_rdg_resid, &
-                     hwdth             = hwdth(:, :), &
-                     clngt             = clngt(:, :), &
-                     gbxar             = gbxar(:), &
-                     mxdis             = mxdis(:, :), &
-                     angll             = angll(:, :), &
-                     anixy             = anixy(:, :), &
-                     isovar            = isovar(:), &
-                     isowgt            = isowgt(:), &
+                     hwdth             = hwdth, &
+                     clngt             = clngt, &
+                     gbxar             = gbxar, &
+                     mxdis             = mxdis, &
+                     angll             = angll, &
+                     anixy             = anixy, &
+                     isovar            = isovar, &
+                     isowgt            = isowgt, &
                      rdg_cd_llb        = rdg_beta_cd_llb, &
                      trpd_leewv        = trpd_leewv_rdg_beta, &
-                     u_tend            = u_tend(:, :), &
-                     v_tend            = v_tend(:, :), &
-                     s_tend            = s_tend(:, :), &
-                     q_tend            = q_tend(:, :, :), &
-                     flx_heat          = flx_heat(:), &
-                     taurx             = taurx(:,:), &
-                     taury             = taury(:,:), &
-                     tauardgx          = tauardgx(:,:), &
-                     tauardgy          = tauardgy(:,:), &
-                     utrdg             = utgw(:,:), &
-                     vtrdg             = vtgw(:,:), &
-                     ttrdg             = ttgw(:,:), &
+                     u_tend            = u_tend, &
+                     v_tend            = v_tend, &
+                     s_tend            = s_tend, &
+                     q_tend            = q_tend, &
+                     flx_heat          = flx_heat, &
+                     taurx             = taurx, &
+                     taury             = taury, &
+                     tauardgx          = tauardgx, &
+                     tauardgy          = tauardgy, &
+                     utrdg             = utgw, &
+                     vtrdg             = vtgw, &
+                     ttrdg             = ttgw, &
                      errmsg            = errmsg, &
                      errflg            = errflg)
+
+    !$acc end data
 
   end subroutine gravity_wave_drag_ridge_beta_run
 
@@ -349,7 +362,7 @@ contains
     ncol, pver, pcnst, &
     nrdg, &
     dt, pi, cpair, rair, &
-    vramp, p, &
+    vramp, pint, &
     n_rdg_gamma, &
     u, v, t, q, dse, &
     piln, zm, zi, &
@@ -364,8 +377,6 @@ contains
     utgw, vtgw, ttgw, &
     q_tend, s_tend, u_tend, v_tend, flx_heat, errmsg, errflg)
 
-    use coords_1d, only: coords1d
-
     ! Input arguments
     integer,             intent(in)    :: pver
     integer,             intent(in)    :: ncol
@@ -377,7 +388,7 @@ contains
     real(kind_phys),     intent(in)    :: rair                 ! gas_constant_of_dry_air [J kg-1 K-1]
 
     real(kind_phys),     intent(in)    :: vramp(:)             ! Vertical tapering function [1]
-    type(coords1d),      intent(in)    :: p                    ! Pressure coordinates, coords1d
+    real(kind_phys),     intent(in)    :: pint(:, :)           ! Air pressure at interfaces [Pa]
 
     integer,             intent(in)    :: n_rdg_gamma          ! Number of meso-gamma ridges (per gridbox) to invoke.
 
@@ -445,421 +456,260 @@ contains
     isovar_zero(:) = 0._kind_phys
     isowgt_zero(:) = 0._kind_phys
 
+    ! present-or-copy clauses: no transfer when the cap keeps the arrays on the device
+    !$acc data copyin(pint, vramp, u, v, t, q, dse, piln, zi, nm, ni, rhoi, kvt_gw, &
+    !$acc             gbxarg, isovar_zero, isowgt_zero, hwdthg, clngtg, mxdisg, anixyg, angllg) &
+    !$acc      copy(q_tend, s_tend, u_tend, v_tend) &
+    !$acc      copyout(flx_heat, taurx, taury, tauardgx, tauardgy, utgw, vtgw, ttgw)
+
     call gw_rdg_calc(band_oro          = band_oro, &
-                     vramp             = vramp(:), &
-                     type              = 'GAMMA', &
+                     vramp             = vramp, &
                      pver              = pver, &
                      ncol              = ncol, &
                      pcnst             = pcnst, &
-                     prdg              = prdg, &
                      n_rdg             = n_rdg_gamma, &
                      dt                = dt, &
                      pi                = pi, &
                      cpair             = cpair, &
                      rair              = rair, &
-                     u                 = u(:, :), &
-                     v                 = v(:, :), &
-                     t                 = t(:, :), &
-                     p                 = p, &
-                     piln              = piln(:, :), &
-                     zm                = zm(:, :), &
-                     zi                = zi(:, :), &
-                     nm                = nm(:, :), &
-                     ni                = ni(:, :), &
-                     rhoi              = rhoi(:, :), &
-                     kvtt              = kvt_gw(:, :), &
-                     q                 = q(:, :, :), &
-                     dse               = dse(:, :), &
+                     u                 = u, &
+                     v                 = v, &
+                     t                 = t, &
+                     pint              = pint, &
+                     piln              = piln, &
+                     zi                = zi, &
+                     nm                = nm, &
+                     ni                = ni, &
+                     rhoi              = rhoi, &
+                     kvtt              = kvt_gw, &
+                     q                 = q, &
+                     dse               = dse, &
                      effgw_rdg         = gwcli_rdg_gamma, &
                      effgw_rdg_max     = gwcli_rdg_gamma_max, &
                      effgw_rdg_resid   = effgw_rdg_resid, &
                      luse_gw_rdg_resid = use_gw_rdg_resid, &
-                     hwdth             = hwdthg(:, :), &
-                     clngt             = clngtg(:, :), &
-                     gbxar             = gbxarg(:), &
-                     mxdis             = mxdisg(:, :), &
-                     angll             = angllg(:, :), &
-                     anixy             = anixyg(:, :), &
-                     isovar            = isovar_zero(:), &    ! FIXME: check inconsistency in gw. hplin 8/7/25
-                     isowgt            = isowgt_zero(:), &    ! FIXME: check inconsistency in gw. hplin 8/7/25
+                     hwdth             = hwdthg, &
+                     clngt             = clngtg, &
+                     gbxar             = gbxarg, &
+                     mxdis             = mxdisg, &
+                     angll             = angllg, &
+                     anixy             = anixyg, &
+                     isovar            = isovar_zero, &    ! FIXME: check inconsistency in gw. hplin 8/7/25
+                     isowgt            = isowgt_zero, &    ! FIXME: check inconsistency in gw. hplin 8/7/25
                      rdg_cd_llb        = rdg_gamma_cd_llb, &
                      trpd_leewv        = trpd_leewv_rdg_gamma, &
-                     u_tend            = u_tend(:, :), &
-                     v_tend            = v_tend(:, :), &
-                     s_tend            = s_tend(:, :), &
-                     q_tend            = q_tend(:, :, :), &
-                     flx_heat          = flx_heat(:), &
-                     taurx             = taurx(:,:), &
-                     taury             = taury(:,:), &
-                     tauardgx          = tauardgx(:,:), &
-                     tauardgy          = tauardgy(:,:), &
-                     utrdg             = utgw(:,:), &
-                     vtrdg             = vtgw(:,:), &
-                     ttrdg             = ttgw(:,:), &
+                     u_tend            = u_tend, &
+                     v_tend            = v_tend, &
+                     s_tend            = s_tend, &
+                     q_tend            = q_tend, &
+                     flx_heat          = flx_heat, &
+                     taurx             = taurx, &
+                     taury             = taury, &
+                     tauardgx          = tauardgx, &
+                     tauardgy          = tauardgy, &
+                     utrdg             = utgw, &
+                     vtrdg             = vtgw, &
+                     ttrdg             = ttgw, &
                      errmsg            = errmsg, &
                      errflg            = errflg)
 
+    !$acc end data
+
   end subroutine gravity_wave_drag_ridge_gamma_run
 
-  subroutine gw_rdg_resid_src(ncol, pver, rair, band, p, &
-                              u, v, t, mxdis, kwvrdg, zi, nm, &
-                              src_level, tend_level, tau, ubm, ubi, xv, yv, &
-                              ubmsrc, usrc, vsrc, nsrc, rsrc, m2src, c, tauoro, errmsg, errflg)
-    use gw_common, only: GWBand
-    use coords_1d, only: coords1d
-    use gw_utils,  only: dot_2d, midpoint_interp, get_unit_vector
-
-    !-----------------------------------------------------------------------
-    ! Orographic source for multiple gravity wave drag parameterization.
-    !
-    ! The stress is returned for a single wave with c=0, over orography.
-    ! For points where the orographic variance is small (including ocean),
-    ! the returned stress is zero.
-    !------------------------------Arguments--------------------------------
-    ! Column dimension.
-    integer, intent(in) :: ncol
-    integer, intent(in) :: pver
-
+  ! Residual (isotropic) orographic source for column icol: gw_rdg_resid_src
+  ! per column (the former all-column code, same arithmetic). The stress is
+  ! returned for a single wave with c=0 (band ngwv = 0). Arrays are passed
+  ! whole, (ncol, ...); only column icol is read or written. Pressure
+  ! coordinates are Coords1D's mid, del and ifc (pint).
+  subroutine gw_rdg_resid_src_column(icol, pver, rair, mid, del, pint, &
+                                     u, v, t, mxdis, kwvrdg, zi, nm, &
+                                     src_level, tend_level, tau, ubm, ubi, xv, yv, &
+                                     ubmsrc, usrc, vsrc, nsrc, rsrc, m2src, c, tauoro)
+    !$acc routine seq
+    integer, intent(in) :: icol, pver
     real(kind_phys), intent(in) :: rair
+    real(kind_phys), intent(in) :: mid(:, :), del(:, :), pint(:, :)
+    ! Midpoint zonal/meridional winds. (m s-1), temperatures (K)
+    real(kind_phys), intent(in) :: u(:, :), v(:, :), t(:, :)
+    ! Height estimate for the residual obstacle (isovar) (m), horiz wavenumber
+    real(kind_phys), intent(in) :: mxdis
+    real(kind_phys), intent(in) :: kwvrdg(:)
+    real(kind_phys), intent(in) :: zi(:, :), nm(:, :)
+    integer, intent(inout) :: src_level(:), tend_level(:)
+    real(kind_phys), intent(inout) :: tau(:, 0:, :)
+    real(kind_phys), intent(inout) :: ubm(:, :), ubi(:, :), xv(:), yv(:)
+    real(kind_phys), intent(inout) :: ubmsrc(:), usrc(:), vsrc(:), nsrc(:), rsrc(:), m2src(:)
+    real(kind_phys), intent(inout) :: c(:, 0:)
+    real(kind_phys), intent(inout) :: tauoro(:)
 
-    ! Band to emit orographic waves in.
-    ! Regardless, we will only ever emit into l = 0.
-    type(GWBand), intent(in) :: band
-    ! Pressure coordinates.
-    type(coords1d), intent(in) :: p
+    integer :: k
+    real(kind_phys) :: hdsp, dpsrc, wmsrc, Fcrit_res, sghmax
 
-    ! Midpoint zonal/meridional winds. (m s-1)
-    real(kind_phys), intent(in) :: u(ncol, pver), v(ncol, pver)
-    ! Midpoint temperatures. (K)
-    real(kind_phys), intent(in) :: t(ncol, pver)
-    ! Height estimate for ridge (m) [anisotropic orography].
-    real(kind_phys), intent(in) :: mxdis(ncol)
-    ! horiz wavenumber [anisotropic orography].
-    real(kind_phys), intent(in) :: kwvrdg(ncol)
-    ! Interface altitudes above ground (m).
-    real(kind_phys), intent(in) :: zi(ncol, pver + 1)
-    ! Midpoint Brunt-Vaisalla frequencies (s-1).
-    real(kind_phys), intent(in) :: nm(ncol, pver)
-
-    ! Indices of top gravity wave source level and lowest level where wind
-    ! tendencies are allowed.
-    integer, intent(out) :: src_level(ncol)
-    integer, intent(out) :: tend_level(ncol)
-
-    ! Averages over source region.
-    real(kind_phys), intent(out) :: nsrc(ncol) ! B-V frequency.
-    real(kind_phys), intent(out) :: rsrc(ncol) ! Density.
-    real(kind_phys), intent(out) :: usrc(ncol) ! Zonal wind.
-    real(kind_phys), intent(out) :: vsrc(ncol) ! Meridional wind.
-    real(kind_phys), intent(out) :: ubmsrc(ncol) ! On-obstacle wind.
-    ! normalized wavenumber
-    real(kind_phys), intent(out) :: m2src(ncol)
-
-    ! Wave Reynolds stress.
-    real(kind_phys), intent(out) :: tau(ncol, -band%ngwv:band%ngwv, pver + 1)
-    ! Projection of wind at midpoints and interfaces.
-    real(kind_phys), intent(out) :: ubm(ncol, pver), ubi(ncol, pver + 1)
-    ! Unit vectors of source wind (zonal and meridional components).
-    real(kind_phys), intent(out) :: xv(ncol), yv(ncol)
-    ! Phase speeds.
-    real(kind_phys), intent(out) :: c(ncol, -band%ngwv:band%ngwv)
-    ! source level mom. flux
-    real(kind_phys), intent(out) :: tauoro(ncol)
-    character(len=512), intent(out):: errmsg
-    integer, intent(out)           :: errflg
-
-    !---------------------------Local Storage-------------------------------
-    ! Column and level indices.
-    integer :: i, k
-
-    ! Surface streamline displacement height (2*sgh).
-    real(kind_phys) :: hdsp(ncol)
-
-    ! Difference in interface pressure across source region.
-    real(kind_phys) :: dpsrc(ncol)
-    ! Wind speed in source region.
-    real(kind_phys) :: wmsrc(ncol)
-
-    real(kind_phys) :: Fcrit_res, sghmax
-
-    errmsg = ''
-    errflg = 0
-
-    !--------------------------------------------------------------------------
-    ! Check that ngwav is equal to zero, otherwise end the job
-    !--------------------------------------------------------------------------
-    if (band%ngwv /= 0) then
-      errmsg = 'gw_rdg_src :: ERROR - band%ngwv must be zero and it is not'
-      errflg = 1
-      return
-    end if
-
-    !--------------------------------------------------------------------------
-    ! Average the basic state variables for the wave source over the depth of
-    ! the orographic standard deviation. Here we assume that the appropiate
-    ! values of wind, stability, etc. for determining the wave source are
-    ! averages over the depth of the atmosphere penterated by the typical
-    ! mountain.
-    ! Reduces to the bottom midpoint values when mxdis=0, such as over ocean.
-    !--------------------------------------------------------------------------
     Fcrit_res = 1.0_kind_phys
     hdsp = mxdis ! no longer multipied by 2
-    where (hdsp < 10._kind_phys)
-      hdsp = 0._kind_phys
-    end where
+    if (hdsp < 10._kind_phys) hdsp = 0._kind_phys
 
-    src_level = pver + 1
+    src_level(icol) = pver + 1
 
-    tau(:, 0, :) = 0.0_kind_phys
+    do k = 1, pver + 1
+      tau(icol, 0, k) = 0.0_kind_phys
+    end do
 
     ! Find depth of "source layer" for mountain waves
     ! i.e., between ground and mountain top
     do k = pver, 1, -1
-      do i = 1, ncol
-        ! Need to have h >= z(k+1) here or code will bomb when h=0.
-        if ((hdsp(i) >= zi(i, k + 1)) .and. (hdsp(i) < zi(i, k))) then
-          src_level(i) = k
-        end if
-      end do
+      ! Need to have h >= z(k+1) here or code will bomb when h=0.
+      if ((hdsp >= zi(icol, k + 1)) .and. (hdsp < zi(icol, k))) then
+        src_level(icol) = k
+      end if
     end do
 
-    rsrc = 0._kind_phys
-    usrc = 0._kind_phys
-    vsrc = 0._kind_phys
-    nsrc = 0._kind_phys
-    do i = 1, ncol
-      do k = pver, src_level(i), -1
-        rsrc(i) = rsrc(i) + p%mid(i, k)/(rair*t(i, k))*p%del(i, k)
-        usrc(i) = usrc(i) + u(i, k)*p%del(i, k)
-        vsrc(i) = vsrc(i) + v(i, k)*p%del(i, k)
-        nsrc(i) = nsrc(i) + nm(i, k)*p%del(i, k)
-      end do
+    rsrc(icol) = 0._kind_phys
+    usrc(icol) = 0._kind_phys
+    vsrc(icol) = 0._kind_phys
+    nsrc(icol) = 0._kind_phys
+    do k = pver, src_level(icol), -1
+      rsrc(icol) = rsrc(icol) + mid(icol, k)/(rair*t(icol, k))*del(icol, k)
+      usrc(icol) = usrc(icol) + u(icol, k)*del(icol, k)
+      vsrc(icol) = vsrc(icol) + v(icol, k)*del(icol, k)
+      nsrc(icol) = nsrc(icol) + nm(icol, k)*del(icol, k)
     end do
 
-    do i = 1, ncol
-      dpsrc(i) = p%ifc(i, pver + 1) - p%ifc(i, src_level(i))
-    end do
+    dpsrc = pint(icol, pver + 1) - pint(icol, src_level(icol))
 
-    rsrc = rsrc/dpsrc
-    usrc = usrc/dpsrc
-    vsrc = vsrc/dpsrc
-    nsrc = nsrc/dpsrc
+    rsrc(icol) = rsrc(icol)/dpsrc
+    usrc(icol) = usrc(icol)/dpsrc
+    vsrc(icol) = vsrc(icol)/dpsrc
+    nsrc(icol) = nsrc(icol)/dpsrc
 
-    ! Get the unit vector components and magnitude at the surface.
-    call get_unit_vector(usrc, vsrc, xv, yv, wmsrc)
+    ! Get the unit vector components and magnitude at the surface
+    ! (gw_utils' get_unit_vector).
+    wmsrc = sqrt(usrc(icol)*usrc(icol) + vsrc(icol)*vsrc(icol))
+    if (wmsrc > 0._kind_phys) then
+      xv(icol) = usrc(icol)/wmsrc
+      yv(icol) = vsrc(icol)/wmsrc
+    else
+      xv(icol) = 0._kind_phys
+      yv(icol) = 0._kind_phys
+    end if
 
-    ubmsrc = wmsrc
+    ubmsrc(icol) = wmsrc
 
     ! Project the local wind at midpoints onto the source wind.
     do k = 1, pver
-      ubm(:, k) = dot_2d(u(:, k), v(:, k), xv, yv)
+      ubm(icol, k) = u(icol, k)*xv(icol) + v(icol, k)*yv(icol)
     end do
-
-    ! Compute the interface wind projection by averaging the midpoint winds.
-    ! Use the top level wind at the top interface.
-    ubi(:, 1) = ubm(:, 1)
-
-    ubi(:, 2:pver) = midpoint_interp(ubm)
 
     ! The minimum stratification allowing GW behavior
     ! should really depend on horizontal scale since
     !
     !      m^2 ~ (N/U)^2 - k^2
     !
-    m2src = ((nsrc/(ubmsrc + 0.01_kind_phys))**2 - kwvrdg**2)/((nsrc/(ubmsrc + 0.01_kind_phys))**2)
+    m2src(icol) = ((nsrc(icol)/(ubmsrc(icol) + 0.01_kind_phys))**2 - kwvrdg(icol)**2)/ &
+                  ((nsrc(icol)/(ubmsrc(icol) + 0.01_kind_phys))**2)
 
     ! Compute the interface wind projection by averaging the midpoint winds.
     ! Use the top level wind at the top interface.
-    ubi(:, 1) = ubm(:, 1)
-    ubi(:, 2:pver) = midpoint_interp(ubm)
-    ubi(:, pver + 1) = ubm(:, pver)
+    ubi(icol, 1) = ubm(icol, 1)
+    do k = 1, pver - 1
+      ubi(icol, k + 1) = 0.5_kind_phys*(ubm(icol, k) + ubm(icol, k + 1))
+    end do
+    ubi(icol, pver + 1) = ubm(icol, pver)
 
     ! Determine the orographic c=0 source term following McFarlane (1987).
     ! (DOI: https://doi.org/10.1175/1520-0469(1987)044<1775:TEOOEG>2.0.CO;2)
     ! Set the source top interface index to pver, if the orographic term is
     ! zero.
-    do i = 1, ncol
-      if ((src_level(i) > 0) .and. (m2src(i) > orom2min)) then
-        sghmax = Fcrit_res*(ubmsrc(i)/nsrc(i))**2
-        tauoro(i) = 0.5_kind_phys*kwvrdg(i)*min(hdsp(i)**2, sghmax)* &
-                    rsrc(i)*nsrc(i)*ubmsrc(i)
-      else
-        tauoro(i) = 0._kind_phys
-      end if
-    end do
+    if ((src_level(icol) > 0) .and. (m2src(icol) > orom2min)) then
+      sghmax = Fcrit_res*(ubmsrc(icol)/nsrc(icol))**2
+      tauoro(icol) = 0.5_kind_phys*kwvrdg(icol)*min(hdsp**2, sghmax)* &
+                     rsrc(icol)*nsrc(icol)*ubmsrc(icol)
+    else
+      tauoro(icol) = 0._kind_phys
+    end if
 
-    do i = 1, ncol
-      do k = src_level(i), pver + 1
-        tau(i, 0, k) = tauoro(i)
-      end do
+    do k = src_level(icol), pver + 1
+      tau(icol, 0, k) = tauoro(icol)
     end do
 
     ! Allow wind tendencies all the way to the model bottom.
-    tend_level = pver
+    tend_level(icol) = pver
 
     ! No spectrum; phase speed is just 0.
-    c = 0._kind_phys
+    c(icol, 0) = 0._kind_phys
 
-  end subroutine gw_rdg_resid_src
+  end subroutine gw_rdg_resid_src_column
 
-  subroutine gw_rdg_src(ncol, pver, pi, rair, band, p, &
-                        u, v, t, mxdis, angxy, anixy, kwvrdg, iso, zi, nm, &
-                        src_level, tend_level, bwv_level, tlb_level, tau, ubm, ubi, xv, yv, &
-                        ubmsrc, usrc, vsrc, nsrc, rsrc, m2src, tlb, bwv, Fr1, Fr2, Frx, c, &
-                        errmsg, errflg)
-
-    use gw_common, only: GWBand
-    use coords_1d, only: coords1d
-    use gw_utils,  only: dot_2d, midpoint_interp
-    !-----------------------------------------------------------------------
-    ! Orographic source for multiple gravity wave drag parameterization.
-    !
-    ! The stress is returned for a single wave with c=0, over orography.
-    ! For points where the orographic variance is small (including ocean),
-    ! the returned stress is zero.
-    !------------------------------Arguments--------------------------------
-    ! Column dimension.
-    integer, intent(in) :: ncol
-    integer, intent(in) :: pver
-    real(kind_phys), intent(in) :: pi
-    real(kind_phys), intent(in) :: rair
-
-    ! Band to emit orographic waves in.
-    ! Regardless, we will only ever emit into l = 0.
-    type(GWBand), intent(in) :: band
-    ! Pressure coordinates.
-    type(coords1d), intent(in) :: p
-
-    ! Midpoint zonal/meridional winds. ( m s-1)
-    real(kind_phys), intent(in) :: u(:, :), v(:, :)
-    ! Midpoint temperatures. (K)
-    real(kind_phys), intent(in) :: t(:, :)
-    ! Height estimate for ridge (m) [anisotropic orography].
-    real(kind_phys), intent(in) :: mxdis(:)
-    ! Angle of ridge axis w/resp to north (degrees) [anisotropic orography].
-    real(kind_phys), intent(in) :: angxy(:)
-    ! Anisotropy parameter [anisotropic orography].
-    real(kind_phys), intent(in) :: anixy(:)
-    ! horiz wavenumber [anisotropic orography].
+  ! Anisotropic ridge source for column icol and one ridge: gw_rdg_src per
+  ! column (the former all-column code, same arithmetic; its where blocks
+  ! per column). The stress is returned for a single wave with c=0 (band
+  ! ngwv = 0). Arrays are passed whole, (ncol, ...); only column icol is
+  ! read or written. Pressure coordinates are Coords1D's mid, del and ifc.
+  subroutine gw_rdg_src_column(icol, pver, pi, rair, mid, del, pint, &
+                               u, v, t, mxdis, angxy, anixy, kwvrdg, iso, zi, nm, &
+                               src_level, tend_level, bwv_level, tlb_level, tau, ubm, ubi, xv, yv, &
+                               ubmsrc, usrc, vsrc, nsrc, rsrc, m2src, tlb, bwv, Fr1, Fr2, Frx, c)
+    !$acc routine seq
+    integer, intent(in) :: icol, pver
+    real(kind_phys), intent(in) :: pi, rair
+    real(kind_phys), intent(in) :: mid(:, :), del(:, :), pint(:, :)
+    ! Midpoint zonal/meridional winds. ( m s-1), temperatures (K)
+    real(kind_phys), intent(in) :: u(:, :), v(:, :), t(:, :)
+    ! Height estimate (m), angle of ridge axis w/resp to north (degrees),
+    ! anisotropy parameter [anisotropic orography], for this ridge.
+    real(kind_phys), intent(in) :: mxdis, angxy, anixy
+    ! horiz wavenumber, isotropic source flag [anisotropic orography].
     real(kind_phys), intent(in) :: kwvrdg(:)
-    ! Isotropic source flag [anisotropic orography].
-    integer, intent(in)  :: iso(:)
-    ! Interface altitudes above ground (m).
-    real(kind_phys), intent(in) :: zi(:, :)
-    ! Midpoint Brunt-Vaisalla frequencies (s-1).
-    real(kind_phys), intent(in) :: nm(:, :)
+    integer, intent(in) :: iso(:)
+    real(kind_phys), intent(in) :: zi(:, :), nm(:, :)
+    integer, intent(inout) :: src_level(:), tend_level(:), bwv_level(:), tlb_level(:)
+    real(kind_phys), intent(inout) :: tau(:, 0:, :)
+    real(kind_phys), intent(inout) :: ubm(:, :), ubi(:, :), xv(:), yv(:)
+    real(kind_phys), intent(inout) :: ubmsrc(:), usrc(:), vsrc(:), nsrc(:), rsrc(:), m2src(:)
+    real(kind_phys), intent(inout) :: tlb(:), bwv(:), Fr1(:), Fr2(:), Frx(:)
+    real(kind_phys), intent(inout) :: c(:, 0:)
 
-    ! Indices of top gravity wave source level and lowest level where wind
-    ! tendencies are allowed.
-    integer, intent(out) :: src_level(:)
-    integer, intent(out) :: tend_level(:)
-    integer, intent(out) :: bwv_level(:), tlb_level(:)
+    integer :: k
+    real(kind_phys) :: hdsp, dpsrc, ddw, dwv, wmsrc, ragl, sgn
 
-    ! Averages over source region.
-    real(kind_phys), intent(out) :: nsrc(:) ! B-V frequency.
-    real(kind_phys), intent(out) :: rsrc(:) ! Density.
-    real(kind_phys), intent(out) :: usrc(:) ! Zonal wind.
-    real(kind_phys), intent(out) :: vsrc(:) ! Meridional wind.
-    real(kind_phys), intent(out) :: ubmsrc(:) ! On-ridge wind.
-    ! Top of low-level flow layer.
-    real(kind_phys), intent(out) :: tlb(:)
-    ! Bottom of linear wave region.
-    real(kind_phys), intent(out) :: bwv(:)
-    ! normalized wavenumber
-    real(kind_phys), intent(out) :: m2src(:)
-
-    ! Wave Reynolds stress.
-    real(kind_phys), intent(out) :: tau(ncol, -band%ngwv:band%ngwv, pver + 1)
-    ! Projection of wind at midpoints and interfaces.
-    real(kind_phys), intent(out) :: ubm(:, :), ubi(:, :)
-    ! Unit vectors of source wind (zonal and meridional components).
-    real(kind_phys), intent(out) :: xv(:), yv(:)
-    ! Phase speeds.
-    real(kind_phys), intent(out) :: c(ncol, -band%ngwv:band%ngwv)
-    ! Froude numbers for flow/drag regimes
-    real(kind_phys), intent(out) :: Fr1(:), Fr2(:), Frx(:)
-
-    character(len=512), intent(out)               :: errmsg
-    integer, intent(out)                          :: errflg
-
-    ! Local variables
-    integer :: i, k
-
-    ! Surface streamline displacement height (2*sgh).
-    real(kind_phys) :: hdsp(ncol)
-
-    ! Difference in interface pressure across source region.
-    real(kind_phys) :: dpsrc(ncol)
-    ! Thickness of downslope wind region.
-    real(kind_phys) :: ddw(ncol)
-    ! Thickness of linear wave region.
-    real(kind_phys) :: dwv(ncol)
-    ! Wind speed in source region.
-    real(kind_phys) :: wmsrc(ncol)
-
-    real(kind_phys) :: ragl(ncol)
-
-    errmsg = ''
-    errflg = 0
-
-    !--------------------------------------------------------------------------
-    ! Check that ngwv is equal to zero, otherwise end the job
-    !--------------------------------------------------------------------------
-    if(band%ngwv /= 0) then
-      errmsg = 'gw_rdg_src: band%ngwv must be zero but it is not'
-      errflg = 1
-      return
-    endif
-
-    !--------------------------------------------------------------------------
-    ! Average the basic state variables for the wave source over the depth of
-    ! the orographic standard deviation. Here we assume that the appropiate
-    ! values of wind, stability, etc. for determining the wave source are
-    ! averages over the depth of the atmosphere penterated by the typical
-    ! mountain.
-    ! Reduces to the bottom midpoint values when mxdis=0, such as over ocean.
-    !--------------------------------------------------------------------------
     hdsp = mxdis ! no longer multipied by 2
-    src_level = pver + 1
-    bwv_level = -1
-    tlb_level = -1
+    src_level(icol) = pver + 1
+    bwv_level(icol) = -1
+    tlb_level(icol) = -1
 
-    tau(:, 0, :) = 0.0_kind_phys
+    do k = 1, pver + 1
+      tau(icol, 0, k) = 0.0_kind_phys
+    end do
 
     ! Find depth of "source layer" for mountain waves
     ! i.e., between ground and mountain top
     do k = pver, 1, -1
-      do i = 1, ncol
-        ! Need to have h >= z(k+1) here or code will bomb when h=0.
-        if ((hdsp(i) >= zi(i, k + 1)) .and. (hdsp(i) < zi(i, k))) then
-          src_level(i) = k
-        end if
-      end do
+      ! Need to have h >= z(k+1) here or code will bomb when h=0.
+      if ((hdsp >= zi(icol, k + 1)) .and. (hdsp < zi(icol, k))) then
+        src_level(icol) = k
+      end if
     end do
 
-    rsrc = 0._kind_phys
-    usrc = 0._kind_phys
-    vsrc = 0._kind_phys
-    nsrc = 0._kind_phys
-    do i = 1, ncol
-      do k = pver, src_level(i), -1
-        rsrc(i) = rsrc(i) + p%mid(i, k)/(rair*t(i, k))*p%del(i, k)
-        usrc(i) = usrc(i) + u(i, k)*p%del(i, k)
-        vsrc(i) = vsrc(i) + v(i, k)*p%del(i, k)
-        nsrc(i) = nsrc(i) + nm(i, k)*p%del(i, k)
-      end do
+    rsrc(icol) = 0._kind_phys
+    usrc(icol) = 0._kind_phys
+    vsrc(icol) = 0._kind_phys
+    nsrc(icol) = 0._kind_phys
+    do k = pver, src_level(icol), -1
+      rsrc(icol) = rsrc(icol) + mid(icol, k)/(rair*t(icol, k))*del(icol, k)
+      usrc(icol) = usrc(icol) + u(icol, k)*del(icol, k)
+      vsrc(icol) = vsrc(icol) + v(icol, k)*del(icol, k)
+      nsrc(icol) = nsrc(icol) + nm(icol, k)*del(icol, k)
     end do
 
-    do i = 1, ncol
-      dpsrc(i) = p%ifc(i, pver + 1) - p%ifc(i, src_level(i))
-    end do
+    dpsrc = pint(icol, pver + 1) - pint(icol, src_level(icol))
 
-    rsrc = rsrc/dpsrc
-    usrc = usrc/dpsrc
-    vsrc = vsrc/dpsrc
-    nsrc = nsrc/dpsrc
+    rsrc(icol) = rsrc(icol)/dpsrc
+    usrc(icol) = usrc(icol)/dpsrc
+    vsrc(icol) = vsrc(icol)/dpsrc
+    nsrc(icol) = nsrc(icol)/dpsrc
 
-    wmsrc = sqrt(usrc**2 + vsrc**2)
+    wmsrc = sqrt(usrc(icol)**2 + vsrc(icol)**2)
 
     ! Get the unit vector components
     ! Want agl=0 with U>0 to give xv=1
@@ -868,37 +718,36 @@ contains
 
     ! protect from wierd "bad" angles
     ! that may occur if hdsp is zero
-    where (hdsp <= orohmin)
-      ragl = 0._kind_phys
-    end where
+    if (hdsp <= orohmin) ragl = 0._kind_phys
 
-    yv = -sin(ragl)
-    xv = cos(ragl)
+    yv(icol) = -sin(ragl)
+    xv(icol) = cos(ragl)
 
     ! Kluge in possible "isotropic" obstacle.
-    where ((iso == 1) .and. (wmsrc > orovmin))
-      xv = usrc/wmsrc
-      yv = vsrc/wmsrc
-    end where
+    if ((iso(icol) == 1) .and. (wmsrc > orovmin)) then
+      xv(icol) = usrc(icol)/wmsrc
+      yv(icol) = vsrc(icol)/wmsrc
+    end if
 
     ! Project the local wind at midpoints into the on-ridge direction
     do k = 1, pver
-      ubm(:, k) = dot_2d(u(:, k), v(:, k), xv, yv)
+      ubm(icol, k) = u(icol, k)*xv(icol) + v(icol, k)*yv(icol)
     end do
-    ubmsrc = dot_2d(usrc, vsrc, xv, yv)
+    ubmsrc(icol) = usrc(icol)*xv(icol) + vsrc(icol)*yv(icol)
 
     ! Ensure on-ridge wind is positive at source level
+    sgn = sign(1._kind_phys, ubmsrc(icol))
     do k = 1, pver
-      ubm(:, k) = sign(1._kind_phys, ubmsrc)*ubm(:, k)
+      ubm(icol, k) = sgn*ubm(icol, k)
     end do
 
-    xv = sign(1._kind_phys, ubmsrc)*xv
-    yv = sign(1._kind_phys, ubmsrc)*yv
+    xv(icol) = sgn*xv(icol)
+    yv(icol) = sgn*yv(icol)
 
     ! Now make ubmsrc positive and protect
     ! against zero
-    ubmsrc = abs(ubmsrc)
-    ubmsrc = max(0.01_kind_phys, ubmsrc)
+    ubmsrc(icol) = abs(ubmsrc(icol))
+    ubmsrc(icol) = max(0.01_kind_phys, ubmsrc(icol))
 
     ! The minimum stratification allowing GW behavior
     ! should really depend on horizontal scale since
@@ -910,240 +759,137 @@ contains
 
     ! This needs to be made constistent with later
     ! treatment of nonhydrostatic effects.
-    m2src = ((nsrc/(ubmsrc + 0.01_kind_phys))**2 - kwvrdg**2)/((nsrc/(ubmsrc + 0.01_kind_phys))**2)
+    m2src(icol) = ((nsrc(icol)/(ubmsrc(icol) + 0.01_kind_phys))**2 - kwvrdg(icol)**2)/ &
+                  ((nsrc(icol)/(ubmsrc(icol) + 0.01_kind_phys))**2)
 
-    !-------------------------------------------------------------
-    ! Calculate provisional limits (in Z [m]) for 3 regimes. This
-    ! will modified later if wave breaking or trapping are
-    ! diagnosed
-    !
-    !                                            ^
-    !                                            | *** linear propagation ***
-    !  (H) -------- mountain top -------------   | *** or wave breaking  ****
-    !                                            | *** regimes  *************
-    ! (BWV)------ bottom of linear waves ----    |
-    !                    :                       |
-    !                 *******                    |
-    !                    :                       |
-    ! (TLB)--- top of flow diversion layer---    '
-    !                   :
-    !        **** flow diversion *****
-    !                    :
-    !============================================
-
-    !============================================
-    ! For Dividing streamline para (DS2017)
-    !--------------------------------------------
-    ! High-drag downslope wind regime exists
-    ! between bottom of linear waves and top of
-    ! flow diversion. Linear waves can only
-    ! attain vertical displacment of f1*U/N. So,
-    ! bottom of linear waves is given by
-    !
-    !        BWV = H - Fr1*U/N
-    !
-    ! Downslope wind layer begins at BWV and
-    ! extends below it until some maximum high
-    ! drag obstacle height Fr2*U/N is attained
-    ! (where Fr2 >= f1).  Below downslope wind
-    ! there is flow diversion, so top of
-    ! diversion layer (TLB) is equivalent to
-    ! bottom of downslope wind layer and is;
-    !
-    !       TLB = H - Fr2*U/N
-    !
-    !-----------------------------------------
+    ! Provisional limits (in Z [m]) for the 3 regimes (see gw_rdg_src
+    ! history: linear propagation or breaking above BWV, downslope wind
+    ! between BWV and TLB, flow diversion below TLB).
 
     ! Critical inverse Froude number
     !-----------------------------------------------
-    Fr1(:) = Fr_c*1.00_kind_phys
-    Frx(:) = hdsp(:)*nsrc(:)/abs(ubmsrc(:))/Fr_c
+    Fr1(icol) = Fr_c*1.00_kind_phys
+    Frx(icol) = hdsp*nsrc(icol)/abs(ubmsrc(icol))/Fr_c
 
     if (do_divstream) then
       !------------------------------------------------
       ! Calculate Fr2(Frx) for DS2017
       !------------------------------------------------
-      where (Frx <= Frx0)
-        Fr2(:) = Fr1(:) + Fr1(:)*C_GammaMax*anixy(:)
-      elsewhere((Frx > Frx0) .and. (Frx <= Frx1))
-        Fr2(:) = Fr1(:) + Fr1(:)*C_GammaMax*anixy(:) &
-                 *(Frx1 - Frx(:))/(Frx1 - Frx0)
-      elsewhere(Frx > Frx1)
-        Fr2(:) = Fr1(:)
-      end where
+      if (Frx(icol) <= Frx0) then
+        Fr2(icol) = Fr1(icol) + Fr1(icol)*C_GammaMax*anixy
+      else if ((Frx(icol) > Frx0) .and. (Frx(icol) <= Frx1)) then
+        Fr2(icol) = Fr1(icol) + Fr1(icol)*C_GammaMax*anixy &
+                    *(Frx1 - Frx(icol))/(Frx1 - Frx0)
+      else if (Frx(icol) > Frx1) then
+        Fr2(icol) = Fr1(icol)
+      end if
     else
       !------------------------------------------
       ! Regime distinctions entirely carried by
       ! amplification of taudsw (next subr)
       !------------------------------------------
-      Fr2(:) = Fr1(:)
+      Fr2(icol) = Fr1(icol)
     end if
 
-    where (m2src > orom2min)
-      ddw = Fr2*(abs(ubmsrc))/nsrc
-    elsewhere
+    if (m2src(icol) > orom2min) then
+      ddw = Fr2(icol)*(abs(ubmsrc(icol)))/nsrc(icol)
+    else
       ddw = 0._kind_phys
-    end where
+    end if
 
     ! If TLB is less than zero then obstacle is not
     ! high enough to produce an low-level diversion layer
-    tlb = mxdis - ddw
-    where (tlb < 0._kind_phys)
-      tlb = 0._kind_phys
-    end where
+    tlb(icol) = mxdis - ddw
+    if (tlb(icol) < 0._kind_phys) tlb(icol) = 0._kind_phys
     do k = pver, pver/2, -1
-      do i = 1, ncol
-        if ((tlb(i) > zi(i, k + 1)) .and. (tlb(i) <= zi(i, k))) then
-          tlb_level(i) = k
-        end if
-      end do
+      if ((tlb(icol) > zi(icol, k + 1)) .and. (tlb(icol) <= zi(icol, k))) then
+        tlb_level(icol) = k
+      end if
     end do
 
     ! Find *BOTTOM* of linear wave layer (BWV)
-    !where ( nsrc > orostratmin )
-    where (m2src > orom2min)
-      dwv = Fr1*(abs(ubmsrc))/nsrc
-    elsewhere
+    if (m2src(icol) > orom2min) then
+      dwv = Fr1(icol)*(abs(ubmsrc(icol)))/nsrc(icol)
+    else
       dwv = -9.999e9_kind_phys ! if weak strat - no waves
-    end where
+    end if
 
-    bwv = mxdis - dwv
-    where ((bwv < 0._kind_phys) .or. (dwv < 0._kind_phys))
-      bwv = 0._kind_phys
-    end where
+    bwv(icol) = mxdis - dwv
+    if ((bwv(icol) < 0._kind_phys) .or. (dwv < 0._kind_phys)) bwv(icol) = 0._kind_phys
     do k = pver, 1, -1
-      do i = 1, ncol
-        if ((bwv(i) > zi(i, k + 1)) .and. (bwv(i) <= zi(i, k))) then
-          bwv_level(i) = k + 1
-        end if
-      end do
+      if ((bwv(icol) > zi(icol, k + 1)) .and. (bwv(icol) <= zi(icol, k))) then
+        bwv_level(icol) = k + 1
+      end if
     end do
 
     ! Compute the interface wind projection by averaging the midpoint winds.
     ! Use the top level wind at the top interface.
-    ubi(:, 1) = ubm(:, 1)
-    ubi(:, 2:pver) = midpoint_interp(ubm)
-    ubi(:, pver + 1) = ubm(:, pver)
+    ubi(icol, 1) = ubm(icol, 1)
+    do k = 1, pver - 1
+      ubi(icol, k + 1) = 0.5_kind_phys*(ubm(icol, k) + ubm(icol, k + 1))
+    end do
+    ubi(icol, pver + 1) = ubm(icol, pver)
 
     ! Allow wind tendencies all the way to the model bottom.
-    tend_level = pver
+    tend_level(icol) = pver
 
     ! No spectrum; phase speed is just 0.
-    c = 0._kind_phys
+    c(icol, 0) = 0._kind_phys
 
-    where (m2src < orom2min)
-      tlb = mxdis
-      tlb_level = src_level
-    end where
+    if (m2src(icol) < orom2min) then
+      tlb(icol) = mxdis
+      tlb_level(icol) = src_level(icol)
+    end if
 
-  end subroutine gw_rdg_src
+  end subroutine gw_rdg_src_column
 
-  subroutine gw_rdg_belowpeak(ncol, pver, band, rdg_cd_llb, &
-                              t, mxdis, anixy, kwvrdg, zi, nm, ni, rhoi, &
-                              src_level, tau, &
-                              ubmsrc, nsrc, rsrc, m2src, tlb, bwv, Fr1, Fr2, Frx, &
-                              tauoro, taudsw, hdspwv, hdspdw)
-
-    use gw_common, only: GWBand
-    !-----------------------------------------------------------------------
-    ! Orographic source for multiple gravity wave drag parameterization.
-    !
-    ! The stress is returned for a single wave with c=0, over orography.
-    ! For points where the orographic variance is small (including ocean),
-    ! the returned stress is zero.
-    !------------------------------Arguments--------------------------------
-    ! Column dimension.
-    integer, intent(in) :: ncol
-
-    integer, intent(in) :: pver
-    ! Band to emit orographic waves in.
-    ! Regardless, we will only ever emit into l = 0.
-    type(GWBand), intent(in) :: band
+  ! Below-peak regimes for column icol and one ridge: gw_rdg_belowpeak per
+  ! column (same arithmetic; its where blocks per level).
+  subroutine gw_rdg_belowpeak_column(icol, pver, rdg_cd_llb, &
+                                     mxdis, anixy, kwvrdg, zi, ni, rhoi, &
+                                     src_level, tau, &
+                                     ubmsrc, nsrc, rsrc, m2src, tlb, bwv, Fr1, Fr2, Frx, &
+                                     tauoro, taudsw, hdspwv, hdspdw)
+    !$acc routine seq
+    integer, intent(in) :: icol, pver
     ! Drag coefficient for low-level flow
     real(kind_phys), intent(in) :: rdg_cd_llb
-
-    ! Midpoint temperatures. (K)
-    real(kind_phys), intent(in) :: t(:, :)
-    ! Height estimate for ridge (m) [anisotropic orography].
-    real(kind_phys), intent(in) :: mxdis(ncol)
-    ! Anisotropy parameter [0-1] [anisotropic orography].
-    real(kind_phys), intent(in) :: anixy(ncol)
+    ! Height estimate (m), anisotropy parameter [0-1], for this ridge.
+    real(kind_phys), intent(in) :: mxdis, anixy
     ! Inverse cross-ridge lengthscale (m-1) [anisotropic orography].
-    real(kind_phys), intent(inout) :: kwvrdg(ncol)
-    ! Interface altitudes above ground (m).
-    real(kind_phys), intent(in) :: zi(:, :)
-    ! Midpoint Brunt-Vaisalla frequencies (s-1).
-    real(kind_phys), intent(in) :: nm(:, :)
-    ! Interface Brunt-Vaisalla frequencies (s-1).
-    real(kind_phys), intent(in) :: ni(:, :)
-    ! Interface density (kg m-3).
-    real(kind_phys), intent(in) :: rhoi(:, :)
+    real(kind_phys), intent(in) :: kwvrdg(:)
+    real(kind_phys), intent(in) :: zi(:, :), ni(:, :), rhoi(:, :)
+    integer, intent(inout) :: src_level(:)
+    real(kind_phys), intent(inout) :: tau(:, 0:, :)
+    real(kind_phys), intent(in) :: ubmsrc(:), nsrc(:), rsrc(:), m2src(:)
+    real(kind_phys), intent(in) :: tlb(:), bwv(:), Fr1(:), Fr2(:), Frx(:)
+    real(kind_phys), intent(inout) :: tauoro(:), taudsw(:), hdspwv(:), hdspdw(:)
 
-    ! Indices of top gravity wave source level
-    integer, intent(inout) :: src_level(ncol)
-
-    ! Wave Reynolds stress.
-    real(kind_phys), intent(inout) :: tau(ncol, -band%ngwv:band%ngwv, pver + 1)
-    ! Top of low-level flow layer.
-    real(kind_phys), intent(in)    :: tlb(ncol)
-    ! Bottom of linear wave region.
-    real(kind_phys), intent(in)    :: bwv(ncol)
-    ! surface stress from linear waves.
-    real(kind_phys), intent(out) :: tauoro(ncol)
-    ! surface stress for downslope wind regime.
-    real(kind_phys), intent(out) :: taudsw(ncol)
-
-    ! Surface streamline displacement height for linear waves.
-    real(kind_phys), intent(out) :: hdspwv(ncol)
-    ! Surface streamline displacement height for downslope wind regime.
-    real(kind_phys), intent(out) :: hdspdw(ncol)
-
-    ! Froude numbers for flow/drag regimes
-    real(kind_phys), intent(in) :: Fr1(ncol), Fr2(ncol), Frx(ncol)
-
-    ! Averages over source region.
-    real(kind_phys), intent(in) :: m2src(ncol) ! normalized non-hydro wavenumber
-    real(kind_phys), intent(in) :: nsrc(ncol)  ! B-V frequency.
-    real(kind_phys), intent(in) :: rsrc(ncol)  ! Density.
-    real(kind_phys), intent(in) :: ubmsrc(ncol) ! On-ridge wind.
-
-    !---------------------------Local Storage-------------------------------
-    ! Column and level indices.
-    integer :: i, k
-
-    real(kind_phys) :: Coeff_LB(ncol), tausat, ubsrcx(ncol), dswamp
-    real(kind_phys) :: taulin(ncol), BetaMax
+    integer :: k
+    real(kind_phys) :: Coeff_LB, tausat, ubsrcx, dswamp, taulin, BetaMax
 
     ! ubsrcx introduced to account for situations with high shear, strong strat.
-    do i = 1, ncol
-      ubsrcx(i) = max(ubmsrc(i), 0._kind_phys)
-    end do
+    ubsrcx = max(ubmsrc(icol), 0._kind_phys)
 
-    do i = 1, ncol
-      if (m2src(i) > orom2min) then
-        hdspwv(i) = min(mxdis(i), Fr1(i)*ubsrcx(i)/nsrc(i))
-      else
-        hdspwv(i) = 0._kind_phys
-      end if
-    end do
+    if (m2src(icol) > orom2min) then
+      hdspwv(icol) = min(mxdis, Fr1(icol)*ubsrcx/nsrc(icol))
+    else
+      hdspwv(icol) = 0._kind_phys
+    end if
 
     if (do_divstream) then
-      do i = 1, ncol
-        if (m2src(i) > orom2min) then
-          hdspdw(i) = min(mxdis(i), Fr2(i)*ubsrcx(i)/nsrc(i))
-        else
-          hdspdw(i) = 0._kind_phys
-        end if
-      end do
+      if (m2src(icol) > orom2min) then
+        hdspdw(icol) = min(mxdis, Fr2(icol)*ubsrcx/nsrc(icol))
+      else
+        hdspdw(icol) = 0._kind_phys
+      end if
     else
-      do i = 1, ncol
-        ! Needed only to mark where a DSW occurs
-        if (m2src(i) > orom2min) then
-          hdspdw(i) = mxdis(i)
-        else
-          hdspdw(i) = 0._kind_phys
-        end if
-      end do
+      ! Needed only to mark where a DSW occurs
+      if (m2src(icol) > orom2min) then
+        hdspdw(icol) = mxdis
+      else
+        hdspdw(icol) = 0._kind_phys
+      end if
     end if
 
     ! Calculate form drag coefficient ("CD")
@@ -1162,283 +908,230 @@ contains
     !
     ! and 1/b has been replaced with k (kwvrdg)
     !
-    do i = 1, ncol
-      if ((src_level(i) > 0) .and. (m2src(i) > orom2min)) then
-        tauoro(i) = kwvrdg(i)*(hdspwv(i)**2)*rsrc(i)*nsrc(i) &
-                    *ubsrcx(i)
-        taudsw(i) = kwvrdg(i)*(hdspdw(i)**2)*rsrc(i)*nsrc(i) &
-                    *ubsrcx(i)
-      else
-        tauoro(i) = 0._kind_phys
-        taudsw(i) = 0._kind_phys
-      end if
-    end do
+    if ((src_level(icol) > 0) .and. (m2src(icol) > orom2min)) then
+      tauoro(icol) = kwvrdg(icol)*(hdspwv(icol)**2)*rsrc(icol)*nsrc(icol) &
+                     *ubsrcx
+      taudsw(icol) = kwvrdg(icol)*(hdspdw(icol)**2)*rsrc(icol)*nsrc(icol) &
+                     *ubsrcx
+    else
+      tauoro(icol) = 0._kind_phys
+      taudsw(icol) = 0._kind_phys
+    end if
 
     if (do_divstream) then
-      do i = 1, ncol
-        taulin(i) = 0._kind_phys
-      end do
+      taulin = 0._kind_phys
       !---------------------------------------
       ! Need linear drag when divstream is not used is used
       !---------------------------------------
     else
-      do i = 1, ncol
-        if ((src_level(i) > 0) .and. (m2src(i) > orom2min)) then
-          taulin(i) = kwvrdg(i)*(mxdis(i)**2)*rsrc(i)*nsrc(i) &
-                      *ubsrcx(i)
-        else
-          taulin(i) = 0._kind_phys
-        end if
-      end do
+      if ((src_level(icol) > 0) .and. (m2src(icol) > orom2min)) then
+        taulin = kwvrdg(icol)*(mxdis**2)*rsrc(icol)*nsrc(icol) &
+                 *ubsrcx
+      else
+        taulin = 0._kind_phys
+      end if
     end if
 
     if (do_divstream) then
       ! Amplify DSW between Frx=1. and Frx=Frx1
-      do i = 1, ncol
-        dswamp = 0._kind_phys
-        BetaMax = C_BetaMax_DS*anixy(i)
-        if ((Frx(i) > 1._kind_phys) .and. (Frx(i) <= Frx1)) then
-          dswamp = (Frx(i) - 1._kind_phys)*(Frx1 - Frx(i))/(0.25_kind_phys*(Frx1 - 1._kind_phys)**2)
-        end if
-        taudsw(i) = (1._kind_phys + BetaMax*dswamp)*taudsw(i)
-      end do
+      dswamp = 0._kind_phys
+      BetaMax = C_BetaMax_DS*anixy
+      if ((Frx(icol) > 1._kind_phys) .and. (Frx(icol) <= Frx1)) then
+        dswamp = (Frx(icol) - 1._kind_phys)*(Frx1 - Frx(icol))/(0.25_kind_phys*(Frx1 - 1._kind_phys)**2)
+      end if
+      taudsw(icol) = (1._kind_phys + BetaMax*dswamp)*taudsw(icol)
     else
       !-------------------
       ! Scinocca&McFarlane
       !--------------------
-      do i = 1, ncol
-        BetaMax = C_BetaMax_SM*anixy(i)
-        if ((Frx(i) >= 1._kind_phys) .and. (Frx(i) < 1.5_kind_phys)) then
-          dswamp = 2._kind_phys*BetaMax*(Frx(i) - 1._kind_phys)
-        else if ((Frx(i) >= 1.5_kind_phys) .and. (Frx(i) < 3._kind_phys)) then
-          dswamp = (1._kind_phys + BetaMax - (0.666_kind_phys**2))*(0.666_kind_phys*(3._kind_phys - Frx(i)))**2 &
-                   + (1._kind_phys/Frx(i))**2 - 1._kind_phys
-        else
-          dswamp = 0._kind_phys
-        end if
-        if ((Frx(i) >= 1._kind_phys) .and. (Frx(i) < 3._kind_phys)) then
-          taudsw(i) = (1._kind_phys + dswamp)*taulin(i) - tauoro(i)
-        else
-          taudsw(i) = 0._kind_phys
-        end if
-        ! This code defines "taudsw" as SUM of freely-propagating
-        ! DSW enhancement. Different than in SM2000
-        taudsw(i) = taudsw(i) + tauoro(i)
-      end do
+      BetaMax = C_BetaMax_SM*anixy
+      if ((Frx(icol) >= 1._kind_phys) .and. (Frx(icol) < 1.5_kind_phys)) then
+        dswamp = 2._kind_phys*BetaMax*(Frx(icol) - 1._kind_phys)
+      else if ((Frx(icol) >= 1.5_kind_phys) .and. (Frx(icol) < 3._kind_phys)) then
+        dswamp = (1._kind_phys + BetaMax - (0.666_kind_phys**2))*(0.666_kind_phys*(3._kind_phys - Frx(icol)))**2 &
+                 + (1._kind_phys/Frx(icol))**2 - 1._kind_phys
+      else
+        dswamp = 0._kind_phys
+      end if
+      if ((Frx(icol) >= 1._kind_phys) .and. (Frx(icol) < 3._kind_phys)) then
+        taudsw(icol) = (1._kind_phys + dswamp)*taulin - tauoro(icol)
+      else
+        taudsw(icol) = 0._kind_phys
+      end if
+      ! This code defines "taudsw" as SUM of freely-propagating
+      ! DSW enhancement. Different than in SM2000
+      taudsw(icol) = taudsw(icol) + tauoro(icol)
       !----------------------------------------------------
     end if
 
-    do i = 1, ncol
-      if (m2src(i) > orom2min) then
-        where ((zi(i, :) < mxdis(i)) .and. (zi(i, :) >= bwv(i)))
-          tau(i, 0, :) = tauoro(i)
-          else where ((zi(i, :) < bwv(i)) .and. (zi(i, :) >= tlb(i)))
-          tau(i, 0, :) = tauoro(i) + (taudsw(i) - tauoro(i))* &
-                         (bwv(i) - zi(i, :))/ &
-                         (bwv(i) - tlb(i))
-        end where
-
-        ! low-level form drag on obstacle. Quantity kwvrdg (~1/b) appears for consistency
-        ! with tauoro and taudsw forms. Should be weighted by L*b/A_g before applied to flow.
-        where ((zi(i, :) < tlb(i)) .and. (zi(i, :) >= 0._kind_phys))
-          tau(i, 0, :) = taudsw(i) + &
-                         Coeff_LB(i)*kwvrdg(i)*rsrc(i)*0.5_kind_phys*(ubsrcx(i)**2)*(tlb(i) - zi(i, :))
-        end where
-
-        if (do_smooth_regimes) then
-          ! This block accounts for case where both mxdis and tlb fall
-          ! between adjacent edges
-          do k = 1, pver
-            if ((zi(i, k) >= tlb(i)) .and. (zi(i, k + 1) < tlb(i)) .and. &
-                (zi(i, k) >= mxdis(i)) .and. (zi(i, k + 1) < mxdis(i))) then
-              src_level(i) = src_level(i) - 1
-              tau(i, 0, k) = tauoro(i)
-            end if
-          end do
+    if (m2src(icol) > orom2min) then
+      do k = 1, pver + 1
+        if ((zi(icol, k) < mxdis) .and. (zi(icol, k) >= bwv(icol))) then
+          tau(icol, 0, k) = tauoro(icol)
+        else if ((zi(icol, k) < bwv(icol)) .and. (zi(icol, k) >= tlb(icol))) then
+          tau(icol, 0, k) = tauoro(icol) + (taudsw(icol) - tauoro(icol))* &
+                            (bwv(icol) - zi(icol, k))/ &
+                            (bwv(icol) - tlb(icol))
         end if
+      end do
 
-      else
-        ! This block allows low-level dynamics to occur
-        ! even if m2 is less than orom2min
-        where ((zi(i, :) < tlb(i)) .and. (zi(i, :) >= 0._kind_phys))
-          tau(i, 0, :) = taudsw(i) + &
-                         Coeff_LB(i)*kwvrdg(i)*rsrc(i)*0.5_kind_phys* &
-                         (ubsrcx(i)**2)*(tlb(i) - zi(i, :))
-        end where
+      ! low-level form drag on obstacle. Quantity kwvrdg (~1/b) appears for consistency
+      ! with tauoro and taudsw forms. Should be weighted by L*b/A_g before applied to flow.
+      do k = 1, pver + 1
+        if ((zi(icol, k) < tlb(icol)) .and. (zi(icol, k) >= 0._kind_phys)) then
+          tau(icol, 0, k) = taudsw(icol) + &
+                            Coeff_LB*kwvrdg(icol)*rsrc(icol)*0.5_kind_phys*(ubsrcx**2)*(tlb(icol) - zi(icol, k))
+        end if
+      end do
+
+      if (do_smooth_regimes) then
+        ! This block accounts for case where both mxdis and tlb fall
+        ! between adjacent edges
+        do k = 1, pver
+          if ((zi(icol, k) >= tlb(icol)) .and. (zi(icol, k + 1) < tlb(icol)) .and. &
+              (zi(icol, k) >= mxdis) .and. (zi(icol, k + 1) < mxdis)) then
+            src_level(icol) = src_level(icol) - 1
+            tau(icol, 0, k) = tauoro(icol)
+          end if
+        end do
       end if
-    end do
+
+    else
+      ! This block allows low-level dynamics to occur
+      ! even if m2 is less than orom2min
+      do k = 1, pver + 1
+        if ((zi(icol, k) < tlb(icol)) .and. (zi(icol, k) >= 0._kind_phys)) then
+          tau(icol, 0, k) = taudsw(icol) + &
+                            Coeff_LB*kwvrdg(icol)*rsrc(icol)*0.5_kind_phys* &
+                            (ubsrcx**2)*(tlb(icol) - zi(icol, k))
+        end if
+      end do
+    end if
 
     ! This may be redundant with newest version of gw_drag_prof.
     ! That code reaches down to level k=src_level+1. (jtb 1/5/16)
-    do i = 1, ncol
-      k = src_level(i)
-      if (ni(i, k) > orostratmin) then
-        tausat = (Fr_c**2)*kwvrdg(i)*rhoi(i, k)*ubsrcx(i)**3/ &
-                 (1._kind_phys*ni(i, k))
-      else
-        tausat = 0._kind_phys
-      end if
-      tau(i, 0, src_level(i)) = min(tauoro(i), tausat)
-    end do
+    k = src_level(icol)
+    if (ni(icol, k) > orostratmin) then
+      tausat = (Fr_c**2)*kwvrdg(icol)*rhoi(icol, k)*ubsrcx**3/ &
+               (1._kind_phys*ni(icol, k))
+    else
+      tausat = 0._kind_phys
+    end if
+    tau(icol, 0, src_level(icol)) = min(tauoro(icol), tausat)
 
     ! Final clean-up. Do nothing if obstacle less than orohmin
-    do i = 1, ncol
-      if (mxdis(i) < orohmin) then
-        tau(i, 0, :) = 0._kind_phys
-        tauoro(i) = 0._kind_phys
-        taudsw(i) = 0._kind_phys
-      end if
-    end do
+    if (mxdis < orohmin) then
+      do k = 1, pver + 1
+        tau(icol, 0, k) = 0._kind_phys
+      end do
+      tauoro(icol) = 0._kind_phys
+      taudsw(icol) = 0._kind_phys
+    end if
 
     ! Disable vertical propagation if Scorer param is
     ! too small.
-    do i = 1, ncol
-      if (m2src(i) <= orom2min) then
-        src_level(i) = 1
-      end if
-    end do
+    if (m2src(icol) <= orom2min) then
+      src_level(icol) = 1
+    end if
 
-  end subroutine gw_rdg_belowpeak
+  end subroutine gw_rdg_belowpeak_column
 
-  ! Parameterization of high-drag regimes and trapped lee-waves for CAM
-  subroutine gw_rdg_break_trap(ncol, pver, pi, band, &
-                               zi, nm, ni, ubm, ubi, rhoi, kwvrdg, bwv, tlb, wbr, &
-                               src_level, tlb_level, &
-                               hdspwv, hdspdw, mxdis, &
-                               tauoro, taudsw, tau, &
-                               ldo_trapped_waves, wdth_kwv_scale_in)
-    use gw_common, only: GWBand
-
-    ! Input arguments
-    integer, intent(in) :: ncol
-    integer, intent(in) :: pver
+  ! Parameterization of high-drag regimes and trapped lee-waves for CAM, for
+  ! column icol and one ridge: gw_rdg_break_trap per column (same
+  ! arithmetic; its where blocks per level). m2 and phswkb are work arrays
+  ! (ncol, pver) and (ncol, pver+1); only column icol is used.
+  subroutine gw_rdg_break_trap_column(icol, pver, pi, &
+                                      zi, nm, ni, ubm, ubi, rhoi, kwvrdg, bwv, tlb, wbr, &
+                                      src_level, tlb_level, &
+                                      hdspwv, hdspdw, mxdis, &
+                                      tauoro, taudsw, tau, m2, phswkb, &
+                                      ldo_trapped_waves)
+    !$acc routine seq
+    integer, intent(in) :: icol, pver
     real(kind_phys), intent(in) :: pi
-    ! Band to emit orographic waves in.
-    ! Regardless, we will only ever emit into l = 0.
-    type(GWBand), intent(in) :: band
-
-    ! Height estimate for ridge (m) [anisotropic orography].
-    !real(kind_phys), intent(in) :: mxdis(:)
-    ! Horz wavenumber for ridge (1/m) [anisotropic orography].
-    real(kind_phys), intent(in) :: kwvrdg(:)
-    ! Interface altitudes above ground (m).
-    real(kind_phys), intent(in) :: zi(:, :)
-    ! Midpoint Brunt-Vaisalla frequencies (s-1).
-    real(kind_phys), intent(in) :: nm(:, :)
-    ! Interface Brunt-Vaisalla frequencies (s-1).
-    real(kind_phys), intent(in) :: ni(:, :)
-
-    ! Indices of gravity wave sources.
+    real(kind_phys), intent(in) :: zi(:, :), nm(:, :), ni(:, :)
+    real(kind_phys), intent(in) :: ubm(:, :), ubi(:, :), rhoi(:, :)
+    real(kind_phys), intent(in) :: kwvrdg(:), bwv(:), tlb(:)
+    real(kind_phys), intent(inout) :: wbr(:)
     integer, intent(inout) :: src_level(:), tlb_level(:)
-
-    ! Wave Reynolds stress.
-    real(kind_phys), intent(inout) :: tau(ncol, -band%ngwv:band%ngwv, pver + 1)
-    ! Wave Reynolds stresses at source.
-    real(kind_phys), intent(in)    :: taudsw(:)
+    real(kind_phys), intent(in) :: hdspwv(:), hdspdw(:)
+    ! Ridge height (m), for this ridge.
+    real(kind_phys), intent(in) :: mxdis
     real(kind_phys), intent(inout) :: tauoro(:)
-    ! Projection of wind at midpoints and interfaces.
-    real(kind_phys), intent(in) :: ubm(:, :)
-    real(kind_phys), intent(in) :: ubi(:, :)
-    ! Interface density (kg m-3).
-    real(kind_phys), intent(in) :: rhoi(:, :)
+    real(kind_phys), intent(in) :: taudsw(:)
+    real(kind_phys), intent(inout) :: tau(:, 0:, :)
+    real(kind_phys), intent(inout) :: m2(:, :), phswkb(:, :)
+    logical, intent(in) :: ldo_trapped_waves
 
-    ! Top of low-level flow layer.
-    real(kind_phys), intent(in) :: tlb(:)
-    ! Bottom of linear wave region.
-    real(kind_phys), intent(in) :: bwv(:)
+    integer :: k, kp1, non_hydro
+    real(kind_phys) :: delz, tausat, trn, wbrx, mxtau
+    real(kind_phys) :: wdth_kwv_scale
+    integer :: trn_level
 
-    ! Surface streamline displacement height for linear waves.
-    real(kind_phys), intent(in) :: hdspwv(:)
-    ! Surface streamline displacement height for downslope wind regime.
-    real(kind_phys), intent(in) :: hdspdw(:)
-    ! Ridge height.
-    real(kind_phys), intent(in) :: mxdis(:)
-
-    ! Wave breaking level
-    real(kind_phys), intent(out) :: wbr(:)
-
-    logical, intent(in), optional :: ldo_trapped_waves
-    real(kind_phys), intent(in), optional :: wdth_kwv_scale_in
-
-    !---------------------------Local Storage-------------------------------
-    ! Column and level indices.
-    integer :: i, k, kp1, non_hydro
-    real(kind_phys):: m2(ncol, pver), delz(ncol), tausat(ncol), trn(ncol)
-    real(kind_phys):: wbrx(ncol)
-    real(kind_phys):: phswkb(ncol, pver + 1)
-    logical :: lldo_trapped_waves
-    real(kind_phys):: wdth_kwv_scale
-    ! Indices of important levels.
-    integer :: trn_level(ncol)
-
-    if (present(ldo_trapped_waves)) then
-      lldo_trapped_waves = ldo_trapped_waves
-      if (lldo_trapped_waves) then
-        non_hydro = 1
-      else
-        non_hydro = 0
-      end if
+    if (ldo_trapped_waves) then
+      non_hydro = 1
     else
-      lldo_trapped_waves = .false.
       non_hydro = 0
     end if
 
-    if (present(wdth_kwv_scale_in)) then
-      wdth_kwv_scale = wdth_kwv_scale_in
-    else
-      wdth_kwv_scale = 1._kind_phys
-    end if
+    wdth_kwv_scale = 1._kind_phys
 
     ! Calculate vertical wavenumber**2
     !---------------------------------
-    m2 = (nm/(abs(ubm) + .01_kind_phys))**2
+    do k = 1, pver
+      m2(icol, k) = (nm(icol, k)/(abs(ubm(icol, k)) + .01_kind_phys))**2
+    end do
     do k = pver, 1, -1
-      m2(:, k) = m2(:, k) - non_hydro*(wdth_kwv_scale*kwvrdg)**2
+      m2(icol, k) = m2(icol, k) - non_hydro*(wdth_kwv_scale*kwvrdg(icol))**2
       ! sweeping up, zero out m2 above first occurence
       ! of m2(:,k)<=0
       kp1 = min(k + 1, pver)
-      where ((m2(:, k) <= 0.0_kind_phys) .or. (m2(:, kp1) <= 0.0_kind_phys))
-        m2(:, k) = 0._kind_phys
-      end where
+      if ((m2(icol, k) <= 0.0_kind_phys) .or. (m2(icol, kp1) <= 0.0_kind_phys)) then
+        m2(icol, k) = 0._kind_phys
+      end if
     end do
 
     ! Take square root of m**2 and
     ! do vertical integral to find
     ! WKB phase.
     !-----------------------------
-    m2 = SQRT(m2)
-    phswkb(:, :) = 0
+    do k = 1, pver
+      m2(icol, k) = SQRT(m2(icol, k))
+    end do
+    do k = 1, pver + 1
+      phswkb(icol, k) = 0
+    end do
     do k = pver, 1, -1
-      where (zi(:, k) > tlb(:))
-        delz(:) = min(zi(:, k) - zi(:, k + 1), zi(:, k) - tlb(:))
-        phswkb(:, k) = phswkb(:, k + 1) + m2(:, k)*delz(:)
-      end where
+      if (zi(icol, k) > tlb(icol)) then
+        delz = min(zi(icol, k) - zi(icol, k + 1), zi(icol, k) - tlb(icol))
+        phswkb(icol, k) = phswkb(icol, k + 1) + m2(icol, k)*delz
+      end if
     end do
 
     ! Identify top edge of layer in which phswkb reaches 3*pi/2
     ! - approximately the "breaking level"
     !----------------------------------------------------------
-    wbr(:) = 0._kind_phys
-    wbrx(:) = 0._kind_phys
+    wbr(icol) = 0._kind_phys
+    wbrx = 0._kind_phys
     if (do_smooth_regimes) then
       do k = pver, 1, -1
-        where ((phswkb(:, k + 1) < 1.5_kind_phys*pi) .and. (phswkb(:, k) >= 1.5_kind_phys*pi) &
-               .and. (hdspdw(:) > hdspwv(:)))
-          wbr(:) = zi(:, k)
+        if ((phswkb(icol, k + 1) < 1.5_kind_phys*pi) .and. (phswkb(icol, k) >= 1.5_kind_phys*pi) &
+            .and. (hdspdw(icol) > hdspwv(icol))) then
+          wbr(icol) = zi(icol, k)
           ! Extrapolation to make regime
           ! transitions smoother
-          wbrx(:) = zi(:, k) - (phswkb(:, k) - 1.5_kind_phys*pi) &
-                    /(m2(:, k) + 1.e-6_kind_phys)
-          src_level(:) = k - 1
-        end where
+          wbrx = zi(icol, k) - (phswkb(icol, k) - 1.5_kind_phys*pi) &
+                 /(m2(icol, k) + 1.e-6_kind_phys)
+          src_level(icol) = k - 1
+        end if
       end do
     else
       do k = pver, 1, -1
-        where ((phswkb(:, k + 1) < 1.5_kind_phys*pi) .and. (phswkb(:, k) >= 1.5_kind_phys*pi) &
-               .and. (hdspdw(:) > hdspwv(:)))
-          wbr(:) = zi(:, k)
-          src_level(:) = k
-        end where
+        if ((phswkb(icol, k + 1) < 1.5_kind_phys*pi) .and. (phswkb(icol, k) >= 1.5_kind_phys*pi) &
+            .and. (hdspdw(icol) > hdspwv(icol))) then
+          wbr(icol) = zi(icol, k)
+          src_level(icol) = k
+        end if
       end do
     end if
 
@@ -1446,116 +1139,167 @@ contains
     ! This is problematic if Fr_c<1.0. Not sure why.
     !----------------------------------------------------------
     if (do_adjust_tauoro) then
-      do i = 1, ncol
-        if (wbr(i) > 0._kind_phys) then
-          tausat(i) = (Fr_c**2)*kwvrdg(i)*rhoi(i, src_level(i)) &
-                      *abs(ubi(i, src_level(i)))**3 &
-                      /ni(i, src_level(i))
-          tauoro(i) = min(tauoro(i), tausat(i))
-        end if
-      end do
+      if (wbr(icol) > 0._kind_phys) then
+        tausat = (Fr_c**2)*kwvrdg(icol)*rhoi(icol, src_level(icol)) &
+                 *abs(ubi(icol, src_level(icol)))**3 &
+                 /ni(icol, src_level(icol))
+        tauoro(icol) = min(tauoro(icol), tausat)
+      end if
     end if
 
     if (do_smooth_regimes) then
-      do i = 1, ncol
       do k = 1, pver + 1
-        if ((zi(i, k) <= wbr(i)) .and. (zi(i, k) > tlb(i))) then
-          tau(i, 0, k) = tauoro(i) + (taudsw(i) - tauoro(i))* &
-                         (wbrx(i) - zi(i, k))/ &
-                         (wbrx(i) - tlb(i))
-          tau(i, 0, k) = max(tau(i, 0, k), tauoro(i))
+        if ((zi(icol, k) <= wbr(icol)) .and. (zi(icol, k) > tlb(icol))) then
+          tau(icol, 0, k) = tauoro(icol) + (taudsw(icol) - tauoro(icol))* &
+                            (wbrx - zi(icol, k))/ &
+                            (wbrx - tlb(icol))
+          tau(icol, 0, k) = max(tau(icol, 0, k), tauoro(icol))
         end if
-      end do
       end do
     else
       ! Following is for backwards B4B compatibility with earlier versions
       ! ("N1" and "N5" -- Note: "N5" used do_backward_compat=.true.)
       if (.not. do_backward_compat) then
-        do i = 1, ncol
         do k = 1, pver + 1
-          if ((zi(i, k) < wbr(i)) .and. (zi(i, k) >= tlb(i))) then
-            tau(i, 0, k) = tauoro(i) + (taudsw(i) - tauoro(i))* &
-                           (wbr(i) - zi(i, k))/ &
-                           (wbr(i) - tlb(i))
+          if ((zi(icol, k) < wbr(icol)) .and. (zi(icol, k) >= tlb(icol))) then
+            tau(icol, 0, k) = tauoro(icol) + (taudsw(icol) - tauoro(icol))* &
+                              (wbr(icol) - zi(icol, k))/ &
+                              (wbr(icol) - tlb(icol))
           end if
-        end do
         end do
       else
-        do i = 1, ncol
         do k = 1, pver + 1
-          if ((zi(i, k) <= wbr(i)) .and. (zi(i, k) > tlb(i))) then
-            tau(i, 0, k) = tauoro(i) + (taudsw(i) - tauoro(i))* &
-                           (wbr(i) - zi(i, k))/ &
-                           (wbr(i) - tlb(i))
+          if ((zi(icol, k) <= wbr(icol)) .and. (zi(icol, k) > tlb(icol))) then
+            tau(icol, 0, k) = tauoro(icol) + (taudsw(icol) - tauoro(icol))* &
+                              (wbr(icol) - zi(icol, k))/ &
+                              (wbr(icol) - tlb(icol))
           end if
-        end do
         end do
       end if
     end if
 
-    if (lldo_trapped_waves) then
+    if (ldo_trapped_waves) then
 
       ! Identify top edge of layer in which Scorer param drops below 0
       ! - approximately the "turning level"
       !----------------------------------------------------------
-      trn(:) = 1.e8_kind_phys
-      trn_level(:) = 0 ! pver+1
-      where (m2(:, pver) <= 0._kind_phys)
-        trn(:) = zi(:, pver)
-        trn_level(:) = pver
-      end where
+      trn = 1.e8_kind_phys
+      trn_level = 0 ! pver+1
+      if (m2(icol, pver) <= 0._kind_phys) then
+        trn = zi(icol, pver)
+        trn_level = pver
+      end if
       do k = pver - 1, 1, -1
-        where ((m2(:, k + 1) > 0._kind_phys) .and. (m2(:, k) <= 0._kind_phys))
-          trn(:) = zi(:, k)
-          trn_level(:) = k
-        end where
+        if ((m2(icol, k + 1) > 0._kind_phys) .and. (m2(icol, k) <= 0._kind_phys)) then
+          trn = zi(icol, k)
+          trn_level = k
+        end if
       end do
 
-      do i = 1, ncol
-        ! Case: Turning below mountain top
-        if ((trn(i) < mxdis(i)) .and. (trn_level(i) >= 1)) then
-          tau(i, 0, :) = tau(i, 0, :) - max(tauoro(i), taudsw(i))
-          tau(i, 0, :) = max(tau(i, 0, :), 0._kind_phys)
-          tau(i, 0, 1:tlb_level(i)) = 0._kind_phys
-          src_level(i) = 1 ! disable any more tau calculation
-        end if
-        ! Case: Turning but no breaking
-        if ((wbr(i) == 0._kind_phys) .and. (trn(i) > mxdis(i)) .and. (trn_level(i) >= 1)) then
-          where ((zi(i, :) <= trn(i)) .and. (zi(i, :) >= bwv(i)))
-            tau(i, 0, :) = tauoro(i)* &
-                           (trn(i) - zi(i, :))/ &
-                           (trn(i) - bwv(i))
-          end where
-          src_level(i) = 1 ! disable any more tau calculation
-        end if
-        ! Case: Turning AND breaking. Turning ABOVE breaking
-        if ((wbr(i) > 0._kind_phys) .and. (trn(i) >= wbr(i)) .and. (trn_level(i) >= 1)) then
-          where ((zi(i, :) <= trn(i)) .and. (zi(i, :) >= wbr(i)))
-            tau(i, 0, :) = tauoro(i)* &
-                           (trn(i) - zi(i, :))/ &
-                           (trn(i) - wbr(i))
-          end where
-          src_level(i) = 1 ! disable any more tau calculation
-        end if
-        ! Case: Turning AND breaking. Turning BELOW breaking
-        if ((wbr(i) > 0._kind_phys) .and. (trn(i) < wbr(i)) .and. (trn_level(i) >= 1)) then
-          tauoro(i) = 0._kind_phys
-          where ((zi(i, :) < wbr(i)) .and. (zi(i, :) >= tlb(i)))
-            tau(i, 0, :) = tauoro(i) + (taudsw(i) - tauoro(i))* &
-                           (wbr(i) - zi(i, :))/ &
-                           (wbr(i) - tlb(i))
-          end where
-          src_level(i) = 1 ! disable any more tau calculation
-        end if
-      end do
+      ! Case: Turning below mountain top
+      if ((trn < mxdis) .and. (trn_level >= 1)) then
+        mxtau = max(tauoro(icol), taudsw(icol))
+        do k = 1, pver + 1
+          tau(icol, 0, k) = tau(icol, 0, k) - mxtau
+          tau(icol, 0, k) = max(tau(icol, 0, k), 0._kind_phys)
+        end do
+        do k = 1, tlb_level(icol)
+          tau(icol, 0, k) = 0._kind_phys
+        end do
+        src_level(icol) = 1 ! disable any more tau calculation
+      end if
+      ! Case: Turning but no breaking
+      if ((wbr(icol) == 0._kind_phys) .and. (trn > mxdis) .and. (trn_level >= 1)) then
+        do k = 1, pver + 1
+          if ((zi(icol, k) <= trn) .and. (zi(icol, k) >= bwv(icol))) then
+            tau(icol, 0, k) = tauoro(icol)* &
+                              (trn - zi(icol, k))/ &
+                              (trn - bwv(icol))
+          end if
+        end do
+        src_level(icol) = 1 ! disable any more tau calculation
+      end if
+      ! Case: Turning AND breaking. Turning ABOVE breaking
+      if ((wbr(icol) > 0._kind_phys) .and. (trn >= wbr(icol)) .and. (trn_level >= 1)) then
+        do k = 1, pver + 1
+          if ((zi(icol, k) <= trn) .and. (zi(icol, k) >= wbr(icol))) then
+            tau(icol, 0, k) = tauoro(icol)* &
+                              (trn - zi(icol, k))/ &
+                              (trn - wbr(icol))
+          end if
+        end do
+        src_level(icol) = 1 ! disable any more tau calculation
+      end if
+      ! Case: Turning AND breaking. Turning BELOW breaking
+      if ((wbr(icol) > 0._kind_phys) .and. (trn < wbr(icol)) .and. (trn_level >= 1)) then
+        tauoro(icol) = 0._kind_phys
+        do k = 1, pver + 1
+          if ((zi(icol, k) < wbr(icol)) .and. (zi(icol, k) >= tlb(icol))) then
+            tau(icol, 0, k) = tauoro(icol) + (taudsw(icol) - tauoro(icol))* &
+                              (wbr(icol) - zi(icol, k))/ &
+                              (wbr(icol) - tlb(icol))
+          end if
+        end do
+        src_level(icol) = 1 ! disable any more tau calculation
+      end if
     end if
 
-  end subroutine gw_rdg_break_trap
+  end subroutine gw_rdg_break_trap_column
 
+  ! Add one source's tendencies and stress to the totals, for column icol
+  ! (the former all-column accumulation of gw_rdg_calc, same order).
+  subroutine gw_rdg_accumulate_column(icol, pver, pcnst, utgw, vtgw, ttgw, qtgw, tau, xv, yv, &
+                                      utrdg, vtrdg, ttrdg, u_tend, v_tend, s_tend, q_tend, &
+                                      taurx, taury)
+    !$acc routine seq
+    integer, intent(in) :: icol, pver, pcnst
+    real(kind_phys), intent(in) :: utgw(:, :), vtgw(:, :), ttgw(:, :), qtgw(:, :, :)
+    real(kind_phys), intent(in) :: tau(:, 0:, :)
+    real(kind_phys), intent(in) :: xv(:), yv(:)
+    real(kind_phys), intent(inout) :: utrdg(:, :), vtrdg(:, :), ttrdg(:, :)
+    real(kind_phys), intent(inout) :: u_tend(:, :), v_tend(:, :), s_tend(:, :), q_tend(:, :, :)
+    real(kind_phys), intent(inout) :: taurx(:, :), taury(:, :)
+
+    integer :: k, m
+    ! Wave stress of this source in zonal/meridional direction
+    real(kind_phys) :: taurx0, taury0
+
+    do k = 1, pver
+      ! diagnostics
+      utrdg(icol, k) = utrdg(icol, k) + utgw(icol, k)
+      vtrdg(icol, k) = vtrdg(icol, k) + vtgw(icol, k)
+      ttrdg(icol, k) = ttrdg(icol, k) + ttgw(icol, k)
+      ! physics tendencies
+      u_tend(icol, k) = u_tend(icol, k) + utgw(icol, k)
+      v_tend(icol, k) = v_tend(icol, k) + vtgw(icol, k)
+      s_tend(icol, k) = s_tend(icol, k) + ttgw(icol, k)
+    end do
+
+    do m = 1, pcnst
+      do k = 1, pver
+        q_tend(icol, k, m) = q_tend(icol, k, m) + qtgw(icol, k, m)
+      end do
+    end do
+
+    do k = 1, pver + 1
+      taurx0 = tau(icol, 0, k)*xv(icol)
+      taury0 = tau(icol, 0, k)*yv(icol)
+      taurx(icol, k) = taurx(icol, k) + taurx0
+      taury(icol, k) = taury(icol, k) + taury0
+    end do
+
+  end subroutine gw_rdg_accumulate_column
+
+  ! Ridge orographic gravity wave drag, all ridges and the residual source.
+  ! Device code: per ridge, one column kernel for the source (gw_rdg_src,
+  ! gw_rdg_belowpeak, gw_rdg_break_trap per column) with the lowest source
+  ! and tendency levels over all columns (gw_drag_prof's maxval), then one
+  ! for the drag profile and the totals. The arrays are on the device (the
+  ! run routines' data regions); the work arrays are created here.
   subroutine gw_rdg_calc(band_oro, &
                          vramp, &
-                         type, pver, ncol, pcnst, prdg, n_rdg, dt, pi, cpair, rair, &
-                         u, v, t, p, piln, zm, zi, &
+                         pver, ncol, pcnst, n_rdg, dt, pi, cpair, rair, &
+                         u, v, t, pint, piln, zi, &
                          nm, ni, rhoi, kvtt, q, dse, &
                          effgw_rdg, effgw_rdg_max, &
                          effgw_rdg_resid, luse_gw_rdg_resid, &
@@ -1569,17 +1313,14 @@ contains
                          utrdg, vtrdg, ttrdg, &
                          errmsg, errflg)
 
-    use coords_1d, only: coords1d
-    use gw_common, only: GWBand, gw_drag_prof, energy_change
+    use gw_common, only: GWBand, gw_drag_prof_column, energy_change_column
+    use atmos_phys_fin_vol_solver, only: fin_vol_coords_column
 
     type(GWBand), intent(in) :: band_oro
     real(kind_phys), intent(in) :: vramp(:)
-    ! A mid-scale "band" with only stationary waves (l = 0).
-    character(len=5), intent(in) :: type         ! BETA or GAMMA
     integer, intent(in) :: pver
     integer, intent(in) :: ncol         ! number of atmospheric columns
     integer, intent(in) :: pcnst        ! number of atmospheric constituents
-    integer, intent(in) :: prdg         !
     integer, intent(in) :: n_rdg
     real(kind_phys), intent(in) :: dt           ! Time step.
     real(kind_phys), intent(in) :: pi
@@ -1589,9 +1330,8 @@ contains
     real(kind_phys), intent(in) :: u(:, :)    ! Midpoint zonal winds. ( m s-1)
     real(kind_phys), intent(in) :: v(:, :)    ! Midpoint meridional winds. ( m s-1)
     real(kind_phys), intent(in) :: t(:, :)    ! Midpoint temperatures. (K)
-    type(coords1d), intent(in) :: p               ! Pressure coordinates.
+    real(kind_phys), intent(in) :: pint(:, :) ! Air pressure at interfaces (Pa)
     real(kind_phys), intent(in) :: piln(:, :)  ! Log of interface pressures.
-    real(kind_phys), intent(in) :: zm(:, :)   ! Midpoint altitudes above ground (m).
     real(kind_phys), intent(in) :: zi(:, :) ! Interface altitudes above ground (m).
     real(kind_phys), intent(in) :: nm(:, :)   ! Midpoint Brunt-Vaisalla frequencies (s-1).
     real(kind_phys), intent(in) :: ni(:, :) ! Interface Brunt-Vaisalla frequencies (s-1).
@@ -1604,16 +1344,16 @@ contains
     real(kind_phys), intent(in) :: effgw_rdg_max
     real(kind_phys), intent(in) :: effgw_rdg_resid  ! Tendency efficiency.
     logical, intent(in) :: luse_gw_rdg_resid ! On-Off switch
-    real(kind_phys), intent(in) :: hwdth(ncol, prdg) ! width of ridges.
-    real(kind_phys), intent(in) :: clngt(ncol, prdg) ! length of ridges.
-    real(kind_phys), intent(in) :: gbxar(ncol)      ! gridbox area
+    real(kind_phys), intent(in) :: hwdth(:, :) ! width of ridges.
+    real(kind_phys), intent(in) :: clngt(:, :) ! length of ridges.
+    real(kind_phys), intent(in) :: gbxar(:)      ! gridbox area
 
-    real(kind_phys), intent(in) :: mxdis(ncol, prdg) ! Height estimate for ridge (m).
-    real(kind_phys), intent(in) :: angll(ncol, prdg) ! orientation of ridges.
-    real(kind_phys), intent(in) :: anixy(ncol, prdg) ! Anisotropy parameter.
+    real(kind_phys), intent(in) :: mxdis(:, :) ! Height estimate for ridge (m).
+    real(kind_phys), intent(in) :: angll(:, :) ! orientation of ridges.
+    real(kind_phys), intent(in) :: anixy(:, :) ! Anisotropy parameter.
 
-    real(kind_phys), intent(in) :: isovar(ncol)     ! sqrt of residual variance
-    real(kind_phys), intent(in) :: isowgt(ncol)     ! area frac of residual variance
+    real(kind_phys), intent(in) :: isovar(:)     ! sqrt of residual variance
+    real(kind_phys), intent(in) :: isowgt(:)     ! area frac of residual variance
 
     real(kind_phys), intent(in) :: rdg_cd_llb      ! Drag coefficient for low-level flow
     logical, intent(in) :: trpd_leewv
@@ -1623,24 +1363,23 @@ contains
     real(kind_phys), intent(inout) :: v_tend(:, :)   ! zonal wind
     real(kind_phys), intent(inout) :: q_tend(:, :, :) ! constituent array
 
-    real(kind_phys), intent(out) :: flx_heat(:)
+    real(kind_phys), intent(inout) :: flx_heat(:)
 
     ! for diagnostic output
-    real(kind_phys), intent(out) :: taurx(ncol, pver + 1) ! wave stress in zonal direction [N m-2]
-    real(kind_phys), intent(out) :: taury(ncol, pver + 1) ! wave stress in meridional direction [N m-2]
-    real(kind_phys), intent(out) :: tauardgx(ncol, pver + 1) ! ridge based momentum flux profile, zonal, interfaces [N m-2]
-    real(kind_phys), intent(out) :: tauardgy(ncol, pver + 1) ! ridge based momentum flux profile, meridional, interfaces [N m-2]
-    real(kind_phys), intent(out) :: utrdg(ncol, pver) ! tendency accummulators
-    real(kind_phys), intent(out) :: vtrdg(ncol, pver)
-    real(kind_phys), intent(out) :: ttrdg(ncol, pver)
+    real(kind_phys), intent(inout) :: taurx(:, :) ! wave stress in zonal direction [N m-2]
+    real(kind_phys), intent(inout) :: taury(:, :) ! wave stress in meridional direction [N m-2]
+    real(kind_phys), intent(inout) :: tauardgx(:, :) ! ridge based momentum flux profile, zonal, interfaces [N m-2]
+    real(kind_phys), intent(inout) :: tauardgy(:, :) ! ridge based momentum flux profile, meridional, interfaces [N m-2]
+    real(kind_phys), intent(inout) :: utrdg(:, :) ! tendency accummulators
+    real(kind_phys), intent(inout) :: vtrdg(:, :)
+    real(kind_phys), intent(inout) :: ttrdg(:, :)
 
     character(len=512), intent(out)               :: errmsg
     integer, intent(out)                          :: errflg
-    character(len=*), parameter :: sub = 'gw_rdg_calc'
 
     !---------------------------Local storage-------------------------------
 
-    integer :: k, m, nn
+    integer :: i, k, m, nn
 
     ! Isotropic source flag [anisotropic orography].
     integer  :: isoflag(ncol)
@@ -1700,6 +1439,10 @@ contains
     ! Wave breaking level
     real(kind_phys) :: wbr(ncol)
 
+    ! Work arrays of gw_rdg_break_trap_column: vertical wavenumber, WKB phase.
+    real(kind_phys) :: m2(ncol, pver)
+    real(kind_phys) :: phswkb(ncol, pver + 1)
+
     real(kind_phys) :: utgw(ncol, pver)       ! zonal wind tendency
     real(kind_phys) :: vtgw(ncol, pver)       ! meridional wind tendency
     real(kind_phys) :: ttgw(ncol, pver)       ! temperature tendency
@@ -1712,12 +1455,6 @@ contains
     real(kind_phys) :: dttdf(ncol, pver)
     real(kind_phys) :: dttke(ncol, pver)
 
-    ! Wave stress in zonal/meridional direction
-    real(kind_phys) :: taurx0(ncol, pver + 1)
-    real(kind_phys) :: taury0(ncol, pver + 1)
-    ! Provisional absolute wave stress from gw_drag_prof
-    real(kind_phys) :: tau_diag(ncol, pver + 1)
-
     ! Energy change used by fixer.
     real(kind_phys) :: de(ncol)
 
@@ -1726,136 +1463,174 @@ contains
     real(kind_phys) :: gwut(ncol, pver, -band_oro%ngwv:band_oro%ngwv)  ! gravity wave wind tendency for each wave
     real(kind_phys) :: phase_speeds(ncol, -band_oro%ngwv:band_oro%ngwv)! Wave phase speeds for each column
 
+    ! Pressure coordinates from pint (Coords1D's mid, del, rdel, rdst).
+    real(kind_phys) :: mid(ncol, pver), del(ncol, pver), rdel(ncol, pver)
+    real(kind_phys) :: rdst(ncol, pver-1)
+
+    ! Work arrays of gw_drag_prof_column.
+    real(kind_phys) :: egwdffm(ncol, pver), dpidz_sq(ncol, pver+1)
+    real(kind_phys) :: ca(ncol, pver), ze(ncol, pver), dnom(ncol, pver)
+    real(kind_phys) :: qwork(ncol, pver)
+
+    ! Band and settings as kernel scalars.
+    integer         :: ngwv
+    real(kind_phys) :: kwv, effkwv, satfac
+    logical         :: do_vdiff
+
+    ! Lowest source and tendency levels over all columns.
+    integer :: kbot_src, kbot_tend
+
     errmsg = ''
     errflg = 0
 
-    ! initialize accumulated momentum fluxes and tendencies
-    taurx = 0._kind_phys
-    taury = 0._kind_phys
-    ttrdg = 0._kind_phys
-    utrdg = 0._kind_phys
-    vtrdg = 0._kind_phys
-    tau_diag = -9999._kind_phys
+    !--------------------------------------------------------------------------
+    ! Check that ngwv is equal to zero, otherwise end the job
+    !--------------------------------------------------------------------------
+    if (band_oro%ngwv /= 0) then
+      errmsg = 'gw_rdg_src: band%ngwv must be zero but it is not'
+      errflg = 1
+      return
+    end if
+
+    ngwv     = band_oro%ngwv
+    kwv      = band_oro%kwv
+    effkwv   = band_oro%effkwv
+    satfac   = 1._kind_phys
+    do_vdiff = gw_rdg_do_vdiff
+
+    !$acc data create(isoflag, kwvrdg, effgw, src_level, tend_level, bwv_level, tlb_level, &
+    !$acc             ubm, ubi, xv, yv, ubmsrc, usrc, vsrc, nsrc, rsrc, m2src, tlb, bwv, &
+    !$acc             Fr1, Fr2, Frx, tauoro, taudsw, hdspwv, hdspdw, wbr, m2, phswkb, &
+    !$acc             utgw, vtgw, ttgw, qtgw, egwdffi, dttdf, dttke, de, tau, gwut, &
+    !$acc             phase_speeds, mid, del, rdel, rdst, egwdffm, dpidz_sq, ca, ze, dnom, qwork)
+
+    ! Pressure coordinates; initialize accumulated momentum fluxes and
+    ! tendencies.
+    !$acc parallel loop gang vector default(present) private(k)
+    do i = 1, ncol
+      call fin_vol_coords_column(i, pver, pint, mid, del, rdel, rdst)
+      !$acc loop seq
+      do k = 1, pver + 1
+        taurx(i, k) = 0._kind_phys
+        taury(i, k) = 0._kind_phys
+      end do
+      !$acc loop seq
+      do k = 1, pver
+        ttrdg(i, k) = 0._kind_phys
+        utrdg(i, k) = 0._kind_phys
+        vtrdg(i, k) = 0._kind_phys
+      end do
+    end do
 
     do nn = 1, n_rdg
-      kwvrdg = 0.001_kind_phys/(hwdth(:, nn) + 0.001_kind_phys)
-      isoflag = 0
-      effgw = effgw_rdg*(hwdth(1:ncol, nn)*clngt(1:ncol, nn))/gbxar(1:ncol)
-      effgw = min(effgw_rdg_max, effgw)
+      ! Ridge source, below-peak regimes, breaking and trapping.
+      kbot_src = -huge(1)
+      kbot_tend = -huge(1)
+      !$acc parallel loop gang vector default(present) reduction(max:kbot_src, kbot_tend)
+      do i = 1, ncol
+        kwvrdg(i) = 0.001_kind_phys/(hwdth(i, nn) + 0.001_kind_phys)
+        isoflag(i) = 0
+        effgw(i) = effgw_rdg*(hwdth(i, nn)*clngt(i, nn))/gbxar(i)
+        effgw(i) = min(effgw_rdg_max, effgw(i))
 
-      call gw_rdg_src(ncol, pver, pi, rair, band_oro, p, &
-                      u, v, t, mxdis(:, nn), angll(:, nn), anixy(:, nn), kwvrdg, isoflag, zi, nm, &
-                      src_level, tend_level, bwv_level, tlb_level, tau, ubm, ubi, xv, yv, &
-                      ubmsrc, usrc, vsrc, nsrc, rsrc, m2src, tlb, bwv, Fr1, Fr2, Frx, phase_speeds, &
-                      errmsg, errflg)
+        call gw_rdg_src_column(i, pver, pi, rair, mid, del, pint, &
+                               u, v, t, mxdis(i, nn), angll(i, nn), anixy(i, nn), kwvrdg, isoflag, &
+                               zi, nm, src_level, tend_level, bwv_level, tlb_level, tau, &
+                               ubm, ubi, xv, yv, ubmsrc, usrc, vsrc, nsrc, rsrc, m2src, &
+                               tlb, bwv, Fr1, Fr2, Frx, phase_speeds)
 
-      if(errflg /= 0) return
+        call gw_rdg_belowpeak_column(i, pver, rdg_cd_llb, &
+                                     mxdis(i, nn), anixy(i, nn), kwvrdg, zi, ni, rhoi, &
+                                     src_level, tau, &
+                                     ubmsrc, nsrc, rsrc, m2src, tlb, bwv, Fr1, Fr2, Frx, &
+                                     tauoro, taudsw, hdspwv, hdspdw)
 
-      call gw_rdg_belowpeak(ncol, pver, band_oro, rdg_cd_llb, &
-                            t, mxdis(:, nn), anixy(:, nn), kwvrdg, &
-                            zi, nm, ni, rhoi, &
-                            src_level, tau, &
-                            ubmsrc, nsrc, rsrc, m2src, tlb, bwv, Fr1, Fr2, Frx, &
-                            tauoro, taudsw, hdspwv, hdspdw)
+        call gw_rdg_break_trap_column(i, pver, pi, &
+                                      zi, nm, ni, ubm, ubi, rhoi, kwvrdg, bwv, tlb, wbr, &
+                                      src_level, tlb_level, hdspwv, hdspdw, mxdis(i, nn), &
+                                      tauoro, taudsw, tau, m2, phswkb, trpd_leewv)
 
-      call gw_rdg_break_trap(ncol, pver, pi, band_oro, &
-                             zi, nm, ni, ubm, ubi, rhoi, kwvrdg, bwv, tlb, wbr, &
-                             src_level, tlb_level, hdspwv, hdspdw, mxdis(:, nn), &
-                             tauoro, taudsw, tau, &
-                             ldo_trapped_waves=trpd_leewv)
-
-      call gw_drag_prof(ncol, band_oro, p, src_level, tend_level, dt, &
-                        t, vramp, &
-                        piln, rhoi, nm, ni, ubm, ubi, xv, yv, &
-                        effgw, phase_speeds, kvtt, q, dse, tau, utgw, vtgw, &
-                        ttgw, qtgw, egwdffi, gwut, dttdf, dttke, &
-                        kwvrdg=kwvrdg, &
-                        satfac_in=1._kind_phys, lapply_vdiff=gw_rdg_do_vdiff, tau_diag=tau_diag)
-
-      ! Add the tendencies from each ridge to the totals.
-      do k = 1, pver
-        ! diagnostics
-        utrdg(:, k) = utrdg(:, k) + utgw(:, k)
-        vtrdg(:, k) = vtrdg(:, k) + vtgw(:, k)
-        ttrdg(:, k) = ttrdg(:, k) + ttgw(:, k)
-        ! physics tendencies
-        u_tend(:ncol, k) = u_tend(:ncol, k) + utgw(:, k)
-        v_tend(:ncol, k) = v_tend(:ncol, k) + vtgw(:, k)
-        s_tend(:ncol, k) = s_tend(:ncol, k) + ttgw(:, k)
+        kbot_src = max(kbot_src, src_level(i))
+        kbot_tend = max(kbot_tend, tend_level(i))
       end do
 
-      do m = 1, pcnst
-        do k = 1, pver
-          q_tend(:ncol, k, m) = q_tend(:ncol, k, m) + qtgw(:, k, m)
-        end do
-      end do
+      ! Drag profile, and the ridge's tendencies and stress added to the
+      ! totals.
+      !$acc parallel loop gang vector default(present)
+      do i = 1, ncol
+        call gw_drag_prof_column(i, ngwv, kwv, effkwv, kbot_src, kbot_tend, &
+                                 src_level, tend_level, dt, &
+                                 t, vramp, piln, rhoi, nm, ni, ubm, ubi, xv, yv, &
+                                 effgw, phase_speeds, kvtt, q, dse, del, rdel, rdst, &
+                                 tau, utgw, vtgw, ttgw, qtgw, egwdffi, gwut, dttdf, dttke, &
+                                 egwdffm, dpidz_sq, ca, ze, dnom, qwork, &
+                                 kwvrdg=kwvrdg, satfac_in=satfac, lapply_vdiff=do_vdiff)
 
-      do k = 1, pver + 1
-        taurx0(:, k) = tau(:, 0, k)*xv
-        taury0(:, k) = tau(:, 0, k)*yv
-        taurx(:, k) = taurx(:, k) + taurx0(:, k)
-        taury(:, k) = taury(:, k) + taury0(:, k)
+        call gw_rdg_accumulate_column(i, pver, pcnst, utgw, vtgw, ttgw, qtgw, tau, xv, yv, &
+                                      utrdg, vtrdg, ttrdg, u_tend, v_tend, s_tend, q_tend, &
+                                      taurx, taury)
       end do
 
     end do ! end of loop over multiple ridges
 
     ! Save ridge-based momentum profile before residual is applied, for diagnostics.
-    tauardgx = taurx
-    tauardgy = taury
+    !$acc parallel loop gang vector collapse(2) default(present)
+    do k = 1, pver + 1
+      do i = 1, ncol
+        tauardgx(i, k) = taurx(i, k)
+        tauardgy(i, k) = taury(i, k)
+      end do
+    end do
 
     if (luse_gw_rdg_resid) then
       ! Add additional GW from residual variance. Assumed isotropic
-      kwvrdg = 1e-5_kind_phys
-      effgw = effgw_rdg_resid*isowgt
-      tauoro = 0._kind_phys
+      kbot_src = -huge(1)
+      kbot_tend = -huge(1)
+      !$acc parallel loop gang vector default(present) reduction(max:kbot_src, kbot_tend)
+      do i = 1, ncol
+        kwvrdg(i) = 1e-5_kind_phys
+        effgw(i) = effgw_rdg_resid*isowgt(i)
+        tauoro(i) = 0._kind_phys
 
-      call gw_rdg_resid_src(ncol, pver, rair, band_oro, p, &
-                            u, v, t, isovar, kwvrdg, zi, nm, &
-                            src_level, tend_level, tau, ubm, ubi, xv, yv, &
-                            ubmsrc, usrc, vsrc, nsrc, rsrc, m2src, phase_speeds, tauoro, errmsg, errflg)
+        call gw_rdg_resid_src_column(i, pver, rair, mid, del, pint, &
+                                     u, v, t, isovar(i), kwvrdg, zi, nm, &
+                                     src_level, tend_level, tau, ubm, ubi, xv, yv, &
+                                     ubmsrc, usrc, vsrc, nsrc, rsrc, m2src, phase_speeds, tauoro)
 
-      call gw_drag_prof(ncol, band_oro, p, src_level, tend_level, dt, &
-                        t, vramp, &
-                        piln, rhoi, nm, ni, ubm, ubi, xv, yv, &
-                        effgw, phase_speeds, kvtt, q, dse, tau, utgw, vtgw, &
-                        ttgw, qtgw, egwdffi, gwut, dttdf, dttke, &
-                        kwvrdg=kwvrdg, &
-                        satfac_in=1._kind_phys, lapply_vdiff=gw_rdg_do_vdiff, tau_diag=tau_diag)
-
-      ! Add the tendencies from isotropic residual to the totals.
-      do k = 1, pver
-        ! diagnostics
-        utrdg(:, k) = utrdg(:, k) + utgw(:, k)
-        vtrdg(:, k) = vtrdg(:, k) + vtgw(:, k)
-        ttrdg(:, k) = ttrdg(:, k) + ttgw(:, k)
-        ! physics tendencies
-        u_tend(:ncol, k) = u_tend(:ncol, k) + utgw(:, k)
-        v_tend(:ncol, k) = v_tend(:ncol, k) + vtgw(:, k)
-        s_tend(:ncol, k) = s_tend(:ncol, k) + ttgw(:, k)
+        kbot_src = max(kbot_src, src_level(i))
+        kbot_tend = max(kbot_tend, tend_level(i))
       end do
 
-      do m = 1, pcnst
-        do k = 1, pver
-          q_tend(:ncol, k, m) = q_tend(:ncol, k, m) + qtgw(:, k, m)
-        end do
-      end do
+      !$acc parallel loop gang vector default(present)
+      do i = 1, ncol
+        call gw_drag_prof_column(i, ngwv, kwv, effkwv, kbot_src, kbot_tend, &
+                                 src_level, tend_level, dt, &
+                                 t, vramp, piln, rhoi, nm, ni, ubm, ubi, xv, yv, &
+                                 effgw, phase_speeds, kvtt, q, dse, del, rdel, rdst, &
+                                 tau, utgw, vtgw, ttgw, qtgw, egwdffi, gwut, dttdf, dttke, &
+                                 egwdffm, dpidz_sq, ca, ze, dnom, qwork, &
+                                 kwvrdg=kwvrdg, satfac_in=satfac, lapply_vdiff=do_vdiff)
 
-      do k = 1, pver + 1
-        taurx0(:, k) = tau(:, 0, k)*xv
-        taury0(:, k) = tau(:, 0, k)*yv
-        taurx(:, k) = taurx(:, k) + taurx0(:, k)
-        taury(:, k) = taury(:, k) + taury0(:, k)
+        call gw_rdg_accumulate_column(i, pver, pcnst, utgw, vtgw, ttgw, qtgw, tau, xv, yv, &
+                                      utrdg, vtrdg, ttrdg, u_tend, v_tend, s_tend, q_tend, &
+                                      taurx, taury)
       end do
     end if ! end of residual variance calc
 
-    ! Calculate energy change for output to CAM's energy checker.
-    call energy_change(dt, p, u, v, u_tend(:ncol, :), &
-                       v_tend(:ncol, :), s_tend(:ncol, :), de)
-    flx_heat(:ncol) = de
-
-    ! Convert T tendency to K s-1
+    ! Calculate energy change for output to CAM's energy checker; convert T
+    ! tendency to K s-1.
     ! FIXME: some places use cpairv (e.g., orographic) but cpair is used here. hplin 8/14/25
-    ttrdg = ttrdg / cpair
+    !$acc parallel loop gang vector default(present) private(k)
+    do i = 1, ncol
+      call energy_change_column(i, pver, dt, del, u, v, u_tend, v_tend, s_tend, de)
+      flx_heat(i) = de(i)
+      !$acc loop seq
+      do k = 1, pver
+        ttrdg(i, k) = ttrdg(i, k) / cpair
+      end do
+    end do
+
+    !$acc end data
 
   end subroutine gw_rdg_calc
 

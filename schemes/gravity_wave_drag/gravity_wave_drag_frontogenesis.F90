@@ -232,13 +232,17 @@ contains
   end subroutine gravity_wave_drag_frontogenesis_inertial_init
 
   ! Frontally generated gravity waves
+  ! Column kernels (GPU), the arithmetic per column that of the former array
+  ! code: pressure coordinates from pint, the C&M source, the drag profile (gw_drag_prof_column), directional
+  ! stresses, the momentum fixer, the binned wind tendencies and the energy
+  ! fixer. The data clauses copy only what is not already on the device.
 !> \section arg_table_gravity_wave_drag_frontogenesis_run Argument Table
 !! \htmlinclude gravity_wave_drag_frontogenesis_run.html
   subroutine gravity_wave_drag_frontogenesis_run( &
              ncol, pver, pcnst, &
              dt, &
              cpair, &
-             p, vramp, &
+             pint, vramp, &
              piln, rhoi, nm, ni, &
              effgw_cm, gw_polar_taper, gw_apply_tndmax, &
              lat, &
@@ -254,20 +258,18 @@ contains
              utend1, utend2, utend3, utend4, utend5, &
              errmsg, errflg)
 
-    use coords_1d, only: Coords1D
-    use gw_common, only: energy_change, energy_fixer
-    use gw_common, only: momentum_flux, momentum_fixer
-    use gw_common, only: gw_drag_prof
-    use gw_common, only: calc_taucd
+    use gw_common, only: gw_drag_prof_column, energy_change_column
+    use gw_common, only: calc_taucd_column, momentum_fixer_column, energy_fixer_column
     use gw_common, only: west, east, south, north
     use gw_common, only: find_bin
+    use atmos_phys_fin_vol_solver, only: fin_vol_coords_column
 
     integer,            intent(in)    :: ncol
     integer,            intent(in)    :: pver
     integer,            intent(in)    :: pcnst
     real(kind_phys),    intent(in)    :: dt                       ! Physics timestep [s]
     real(kind_phys),    intent(in)    :: cpair                    ! Specific heat of dry air at constant pressure [J kg-1 K-1]
-    type(coords1d),     intent(in)    :: p                        ! Pressure coordinates [Pa]
+    real(kind_phys),    intent(in)    :: pint(:, :)               ! Air pressure at interfaces [Pa]
     real(kind_phys),    intent(in)    :: vramp(:)                 ! Gravity wave drag tapering coefficients [1]
     real(kind_phys),    intent(in)    :: piln(:, :)               ! Natural log of pressure at interfaces [ln(Pa)]
     real(kind_phys),    intent(in)    :: rhoi(:, :)               ! Density at interfaces [kg m-3]
@@ -322,7 +324,7 @@ contains
     integer,            intent(out)   :: errflg
 
     ! Local variables
-    integer :: i, k, m, l
+    integer :: i, k, m, l, ib
 
     ! Wavenumber fields
     real(kind_phys) :: tau(ncol, -band_mid%ngwv:band_mid%ngwv, pver + 1)
@@ -330,109 +332,178 @@ contains
     real(kind_phys) :: phase_speeds(ncol, -band_mid%ngwv:band_mid%ngwv)
 
     real(kind_phys) :: utend(ncol, pver, 5)
-    integer         :: ix(ncol, -band_mid%ngwv:band_mid%ngwv)
 
     real(kind_phys) :: egwdffi(ncol, pver+1)
     real(kind_phys) :: effgw(ncol)
     real(kind_phys) :: taucd(ncol, pver+1, 4)
-    real(kind_phys) :: um_flux(ncol)
-    real(kind_phys) :: vm_flux(ncol)
+    real(kind_phys) :: um_flux, vm_flux
     real(kind_phys) :: de(ncol)
+
+    ! Heating tendency including the gravity wave heating (energy check).
+    real(kind_phys) :: dsdt(ncol, pver)
+
+    ! Pressure coordinates from pint (Coords1D's mid, del, rdel, rdst).
+    real(kind_phys) :: mid(ncol, pver), del(ncol, pver), rdel(ncol, pver)
+    real(kind_phys) :: rdst(ncol, pver-1)
+
+    ! Work arrays of gw_drag_prof_column.
+    real(kind_phys) :: egwdffm(ncol, pver), dpidz_sq(ncol, pver+1)
+    real(kind_phys) :: ca(ncol, pver), ze(ncol, pver), dnom(ncol, pver)
+    real(kind_phys) :: qwork(ncol, pver)
+
+    ! Band and source description as kernel scalars and arrays.
+    integer         :: ngwv
+    real(kind_phys) :: kwv, effkwv
+    real(kind_phys) :: cref(-band_mid%ngwv:band_mid%ngwv)
+    real(kind_phys) :: src_tau(-band_mid%ngwv:band_mid%ngwv)
+    integer         :: ksrc, kfront
+    real(kind_phys) :: frontgfc
+
+    ! Lowest source and tendency levels over all columns.
+    integer :: kbot_src, kbot_tend
 
     errmsg = ''
     errflg = 0
 
-    ! Efficiency of gravity wave momentum transfer
-    effgw = effgw_cm
+    ngwv     = band_mid%ngwv
+    kwv      = band_mid%kwv
+    effkwv   = band_mid%effkwv
+    cref(:)  = band_mid%cref(:)
+    src_tau(:) = cm_desc%src_tau(:)
+    ksrc     = cm_desc%ksrc
+    kfront   = cm_desc%kfront
+    frontgfc = cm_desc%frontgfc
 
-    ! Frontogenesis is too high at the poles (at least for the FV dycore), so introduce a polar taper
-    if (gw_polar_taper) then
-      effgw = effgw*cos(lat(:))
-    endif
+    ! present-or-copy clauses: no transfer when the cap keeps the arrays on the device
+    !$acc data copyin(pint, vramp, piln, rhoi, nm, ni, lat, &
+    !$acc             u, v, t, q, dse, frontgf, kvt_gw, cref, src_tau) &
+    !$acc      copy(tend_q, tend_u, tend_v, tend_s, egwdffi_tot, flx_heat) &
+    !$acc      copyout(src_level, tend_level, ubm, ubi, xv, yv, utgw, vtgw, ttgw, qtgw, &
+    !$acc              dttdf, dttke, taucd_west, taucd_east, taucd_south, taucd_north, &
+    !$acc              utend1, utend2, utend3, utend4, utend5) &
+    !$acc      create(tau, gwut, phase_speeds, utend, egwdffi, effgw, taucd, de, dsdt, &
+    !$acc             mid, del, rdel, rdst, egwdffm, dpidz_sq, ca, ze, dnom, qwork)
 
-    call gw_cm_src(ncol, pver, band_mid, &
-                   cm_desc, &
-                   u, v, frontgf(:, :), &
-                   src_level, tend_level, tau, ubm, ubi, xv, yv, phase_speeds)
+    ! Efficiency of gravity wave momentum transfer (frontogenesis is too
+    ! high at the poles, at least for the FV dycore, so optionally a polar
+    ! taper), the pressure coordinates, and the C&M source.
+    kbot_src = -huge(1)
+    kbot_tend = -huge(1)
+    !$acc parallel loop gang vector default(present) reduction(max:kbot_src, kbot_tend)
+    do i = 1, ncol
+      effgw(i) = effgw_cm
+      if (gw_polar_taper) then
+        effgw(i) = effgw(i)*cos(lat(i))
+      endif
 
-    ! Solve for the drag profile with C&M source spectrum
-    call gw_drag_prof(ncol, band_mid, p, src_level, tend_level, dt, &
-                      t, vramp, &
-                      piln, rhoi, nm, ni, ubm, ubi, xv, yv, &
-                      effgw, phase_speeds, kvt_gw, q, dse, tau, utgw, vtgw, &
-                      ttgw, qtgw, egwdffi, gwut, dttdf, dttke, &
-                      lapply_effgw_in=gw_apply_tndmax)
+      call fin_vol_coords_column(i, pver, pint, mid, del, rdel, rdst)
 
-    ! Project stress into directional components
-    taucd = calc_taucd(ncol, band_mid%ngwv, tend_level, tau, phase_speeds, xv, yv, ubi)
+      call gw_cm_src_column(i, pver, ngwv, cref, &
+                            ksrc, kfront, frontgfc, src_tau, &
+                            u, v, frontgf, &
+                            src_level, tend_level, tau, ubm, ubi, xv, yv, phase_speeds)
 
-    ! Make copies for diagnostics.
-    taucd_west(:,:)  = taucd(:,:,west)
-    taucd_east(:,:)  = taucd(:,:,east)
-    taucd_south(:,:) = taucd(:,:,south)
-    taucd_north(:,:) = taucd(:,:,north)
-
-    ! Add the diffusion coefficients
-    do k = 1, pver + 1
-      egwdffi_tot(:, k) = egwdffi_tot(:, k) + egwdffi(:, k)
+      kbot_src = max(kbot_src, src_level(i))
+      kbot_tend = max(kbot_tend, tend_level(i))
     end do
 
-    ! Add the constituent tendencies
-    do m = 1, pcnst
-      do k = 1, pver
-        tend_q(:, k, m) = tend_q(:, k, m) + qtgw(:, k, m)
+    !$acc parallel loop gang vector default(present) private(k, l, m, ib, um_flux, vm_flux)
+    do i = 1, ncol
+      ! Solve for the drag profile with C&M source spectrum
+      call gw_drag_prof_column(i, ngwv, kwv, effkwv, kbot_src, kbot_tend, &
+                               src_level, tend_level, dt, &
+                               t, vramp, piln, rhoi, nm, ni, ubm, ubi, xv, yv, &
+                               effgw, phase_speeds, kvt_gw, q, dse, del, rdel, rdst, &
+                               tau, utgw, vtgw, ttgw, qtgw, egwdffi, gwut, dttdf, dttke, &
+                               egwdffm, dpidz_sq, ca, ze, dnom, qwork, &
+                               lapply_effgw_in=gw_apply_tndmax)
+
+      ! Project stress into directional components
+      call calc_taucd_column(i, ngwv, tend_level, tau, phase_speeds, xv, yv, ubi, taucd)
+
+      ! Make copies for diagnostics.
+      !$acc loop seq
+      do k = 1, pver + 1
+        taucd_west(i, k)  = taucd(i, k, west)
+        taucd_east(i, k)  = taucd(i, k, east)
+        taucd_south(i, k) = taucd(i, k, south)
+        taucd_north(i, k) = taucd(i, k, north)
       end do
-    end do
 
-    ! Find momentum flux, and use it to fix the wind tendencies below
-    ! the gravity wave region
-    call momentum_flux(tend_level, taucd, um_flux, vm_flux)
-    call momentum_fixer(tend_level, p, um_flux, vm_flux, utgw, vtgw)
+      ! Add the diffusion coefficients
+      !$acc loop seq
+      do k = 1, pver + 1
+        egwdffi_tot(i, k) = egwdffi_tot(i, k) + egwdffi(i, k)
+      end do
 
-    ! Add the momentum tendencies to the output tendency arrays
-    do k = 1, pver
-      tend_u(:, k) = tend_u(:, k) + utgw(:, k)
-      tend_v(:, k) = tend_v(:, k) + vtgw(:, k)
-    end do
-
-    ! Diagnostic: accumulate wind tendencies binned according to phase speed.
-    utend(:,:,:) = 0._kind_phys
-    ix = find_bin(phase_speeds)
-    do l = -band_mid%ngwv, band_mid%ngwv
-      do k = 1, pver
-        do i = 1, ncol
-          utend(i, k, ix(i, l)) = utend(i, k, ix(i, l)) + gwut(i, k, l)
+      ! Add the constituent tendencies
+      !$acc loop seq
+      do m = 1, pcnst
+        !$acc loop seq
+        do k = 1, pver
+          tend_q(i, k, m) = tend_q(i, k, m) + qtgw(i, k, m)
         end do
       end do
-    end do
 
-    ! Get the zonal part
-    do l = 1, 5
+      ! Find momentum flux, and use it to fix the wind tendencies below
+      ! the gravity wave region (momentum_flux, momentum_fixer).
+      um_flux = taucd(i, tend_level(i) + 1, east) + &
+                taucd(i, tend_level(i) + 1, west)
+      vm_flux = taucd(i, tend_level(i) + 1, north) + &
+                taucd(i, tend_level(i) + 1, south)
+      call momentum_fixer_column(i, pver, tend_level, pint, um_flux, vm_flux, utgw, vtgw)
+
+      ! Add the momentum tendencies to the output tendency arrays
+      !$acc loop seq
       do k = 1, pver
-        utend(:, k, l) = utend(:, k, l) * xv(:)
-      enddo
-    enddo
+        tend_u(i, k) = tend_u(i, k) + utgw(i, k)
+        tend_v(i, k) = tend_v(i, k) + vtgw(i, k)
+      end do
 
-    ! Copy into sub-tendency arrays for export
-    utend1(:,:pver) = utend(:, :pver, 1)
-    utend2(:,:pver) = utend(:, :pver, 2)
-    utend3(:,:pver) = utend(:, :pver, 3)
-    utend4(:,:pver) = utend(:, :pver, 4)
-    utend5(:,:pver) = utend(:, :pver, 5)
+      ! Diagnostic: accumulate wind tendencies binned according to phase
+      ! speed (phase speeds in order, as the former loop).
+      !$acc loop seq
+      do ib = 1, 5
+        !$acc loop seq
+        do k = 1, pver
+          utend(i, k, ib) = 0._kind_phys
+        end do
+      end do
+      !$acc loop seq
+      do l = -ngwv, ngwv
+        ib = find_bin(phase_speeds(i, l))
+        !$acc loop seq
+        do k = 1, pver
+          utend(i, k, ib) = utend(i, k, ib) + gwut(i, k, l)
+        end do
+      end do
 
-    ! Find energy change in the current state, and use fixer to apply
-    ! the difference in lower levels
-    call energy_change(dt, p, u, v, tend_u(:, :), &
-                       tend_v(:, :), tend_s(:, :) + ttgw, de)
-    call energy_fixer(tend_level, p, de - flx_heat(:), ttgw)
+      ! Get the zonal part, and copy into sub-tendency arrays for export
+      !$acc loop seq
+      do k = 1, pver
+        utend1(i, k) = utend(i, k, 1) * xv(i)
+        utend2(i, k) = utend(i, k, 2) * xv(i)
+        utend3(i, k) = utend(i, k, 3) * xv(i)
+        utend4(i, k) = utend(i, k, 4) * xv(i)
+        utend5(i, k) = utend(i, k, 5) * xv(i)
+        dsdt(i, k) = tend_s(i, k) + ttgw(i, k)
+      end do
 
-    do k = 1, pver
-      tend_s(:, k) = tend_s(:, k) + ttgw(:, k)
+      ! Find energy change in the current state, and use fixer to apply
+      ! the difference in lower levels
+      call energy_change_column(i, pver, dt, del, u, v, tend_u, tend_v, dsdt, de)
+      call energy_fixer_column(i, pver, tend_level, pint, de(i) - flx_heat(i), ttgw)
+
+      !$acc loop seq
+      do k = 1, pver
+        tend_s(i, k) = tend_s(i, k) + ttgw(i, k)
+        ! Convert dry static energy tendency to temperature tendency for output
+        ! FIXME: some places use cpairv (e.g., orographic) but cpair is used here. hplin 8/14/25
+        ttgw(i, k) = ttgw(i, k) / cpair
+      end do
     end do
 
-    ! Convert dry static energy tendency to temperature tendency for output
-    ! FIXME: some places use cpairv (e.g., orographic) but cpair is used here. hplin 8/14/25
-    ttgw = ttgw / cpair
+    !$acc end data
 
   end subroutine gravity_wave_drag_frontogenesis_run
 
@@ -665,14 +736,13 @@ contains
 
   end function gaussian_cm_desc
 
+  ! Host loop over gw_cm_src_column (all columns).
   subroutine gw_cm_src(ncol, pver, band, &
                        desc, &
                        u, v, frontgf, &
                        src_level, tend_level, tau, ubm, ubi, xv, yv, c)
     ! The parameterization is assumed to operate only where water vapor
     ! concentrations are negligible in determining the density.
-
-    use gw_utils, only: get_unit_vector, dot_2d, midpoint_interp
 
     !------------------------------Arguments--------------------------------
     ! Column dimension.
@@ -702,15 +772,69 @@ contains
     ! Phase speeds.
     real(kind_phys), intent(out) :: c(ncol, -band%ngwv:band%ngwv)
 
+    integer :: i
+
+    do i = 1, ncol
+      call gw_cm_src_column(i, pver, band%ngwv, band%cref, &
+                            desc%ksrc, desc%kfront, desc%frontgfc, desc%src_tau, &
+                            u, v, frontgf, &
+                            src_level, tend_level, tau, ubm, ubi, xv, yv, c)
+    end do
+
+  end subroutine gw_cm_src
+
+  ! C&M frontogenesis source for column icol: the arithmetic of the former
+  ! all-column code, per column. Arrays are passed whole, (ncol, ...); only
+  ! column icol is read or written. The source description (desc) is passed
+  ! as its components.
+  subroutine gw_cm_src_column(icol, pver, ngwv, cref, &
+                              ksrc, kfront, frontgfc, src_tau, &
+                              u, v, frontgf, &
+                              src_level, tend_level, tau, ubm, ubi, xv, yv, c)
+    !$acc routine seq
+
+    !------------------------------Arguments--------------------------------
+    ! Column index, number of levels.
+    integer, intent(in) :: icol, pver
+    ! Band: waves either side of zero, reference phase speeds (GWBand's
+    ! ngwv, cref).
+    integer, intent(in) :: ngwv
+    real(kind_phys), intent(in) :: cref(-ngwv:)
+    ! Source description (CMSourceDesc's ksrc, kfront, frontgfc, src_tau).
+    integer, intent(in) :: ksrc, kfront
+    real(kind_phys), intent(in) :: frontgfc
+    real(kind_phys), intent(in) :: src_tau(-ngwv:)
+
+    ! Midpoint zonal/meridional winds.
+    real(kind_phys), intent(in) :: u(:, :), v(:, :)
+    ! Frontogenesis function.
+    real(kind_phys), intent(in) :: frontgf(:, :)
+
+    ! Indices of top gravity wave source level and lowest level where wind
+    ! tendencies are allowed.
+    integer, intent(inout) :: src_level(:)
+    integer, intent(inout) :: tend_level(:)
+
+    ! Wave Reynolds stress.
+    real(kind_phys), intent(inout) :: tau(:, -ngwv:, :)
+    ! Projection of wind at midpoints and interfaces.
+    real(kind_phys), intent(inout) :: ubm(:, :), ubi(:, :)
+    ! Unit vectors of source wind (zonal and meridional components).
+    real(kind_phys), intent(inout) :: xv(:), yv(:)
+    ! Phase speeds.
+    real(kind_phys), intent(inout) :: c(:, -ngwv:)
+
     !---------------------------Local Storage-------------------------------
-    ! Column and wavenumber indices.
+    ! Level and wavenumber indices.
     integer :: k, l
 
     ! Whether or not to launch waves in this column.
-    logical :: launch_wave(ncol)
+    logical :: launch_wave
 
     ! Zonal/meridional wind averaged over source region.
-    real(kind_phys) :: usrc(ncol), vsrc(ncol)
+    real(kind_phys) :: usrc, vsrc
+    ! Source wind magnitude and unit vector (gw_utils' get_unit_vector).
+    real(kind_phys) :: mag, xvi, yvi
 
     !------------------------------------------------------------------------
     ! Determine the source layer wind and unit vectors, then project winds.
@@ -718,50 +842,71 @@ contains
 
     ! Just use the source level interface values for the source wind speed
     ! and direction (unit vector).
-    src_level = desc%ksrc
-    tend_level = desc%ksrc
+    src_level(icol) = ksrc
+    tend_level(icol) = ksrc
     ! Only the levels down to the source level are set below; the rest are
     ! not used, but are defined at return.
-    ubm = 0._kind_phys
-    ubi = 0._kind_phys
-    usrc = 0.5_kind_phys*(u(:, desc%ksrc + 1) + u(:, desc%ksrc))
-    vsrc = 0.5_kind_phys*(v(:, desc%ksrc + 1) + v(:, desc%ksrc))
+    do k = 1, pver
+      ubm(icol, k) = 0._kind_phys
+    end do
+    do k = 1, pver + 1
+      ubi(icol, k) = 0._kind_phys
+    end do
+    usrc = 0.5_kind_phys*(u(icol, ksrc + 1) + u(icol, ksrc))
+    vsrc = 0.5_kind_phys*(v(icol, ksrc + 1) + v(icol, ksrc))
 
     ! Get the unit vector components and magnitude at the surface.
-    call get_unit_vector(usrc, vsrc, xv, yv, ubi(:, desc%ksrc + 1))
+    mag = sqrt(usrc*usrc + vsrc*vsrc)
+    if (mag > 0._kind_phys) then
+      xvi = usrc/mag
+      yvi = vsrc/mag
+    else
+      xvi = 0._kind_phys
+      yvi = 0._kind_phys
+    end if
+    xv(icol) = xvi
+    yv(icol) = yvi
+    ubi(icol, ksrc + 1) = mag
 
     ! Project the local wind at midpoints onto the source wind.
-    do k = 1, desc%ksrc
-      ubm(:, k) = dot_2d(u(:, k), v(:, k), xv, yv)
+    do k = 1, ksrc
+      ubm(icol, k) = u(icol, k)*xvi + v(icol, k)*yvi
     end do
 
     ! Compute the interface wind projection by averaging the midpoint winds.
     ! Use the top level wind at the top interface.
-    ubi(:, 1) = ubm(:, 1)
+    ubi(icol, 1) = ubm(icol, 1)
 
-    ubi(:, 2:desc%ksrc) = midpoint_interp(ubm(:, 1:desc%ksrc))
+    do k = 1, ksrc - 1
+      ubi(icol, k + 1) = 0.5_kind_phys*(ubm(icol, k) + ubm(icol, k + 1))
+    end do
 
     !-----------------------------------------------------------------------
     ! Gravity wave sources
     !-----------------------------------------------------------------------
 
-    tau = 0._kind_phys
+    do k = 1, pver + 1
+      do l = -ngwv, ngwv
+        tau(icol, l, k) = 0._kind_phys
+      end do
+    end do
 
     ! GW generation depends on frontogenesis at specified level (may be below
     ! actual source level).
-    launch_wave = (frontgf(:, desc%kfront) > desc%frontgfc)
+    launch_wave = (frontgf(icol, kfront) > frontgfc)
 
-    do l = -band%ngwv, band%ngwv
-      where (launch_wave)
-        tau(:, l, desc%ksrc + 1) = desc%src_tau(l)
-      end where
-    end do
+    if (launch_wave) then
+      do l = -ngwv, ngwv
+        tau(icol, l, ksrc + 1) = src_tau(l)
+      end do
+    end if
 
     ! Set phase speeds as reference speeds plus the wind speed at the source
     ! level.
-    c = spread(band%cref, 1, ncol) + &
-        spread(ubi(:, desc%ksrc + 1), 2, 2*band%ngwv + 1)
+    do l = -ngwv, ngwv
+      c(icol, l) = cref(l) + ubi(icol, ksrc + 1)
+    end do
 
-  end subroutine gw_cm_src
+  end subroutine gw_cm_src_column
 
 end module gravity_wave_drag_frontogenesis

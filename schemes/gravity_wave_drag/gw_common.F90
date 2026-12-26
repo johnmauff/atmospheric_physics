@@ -1293,6 +1293,7 @@ contains
   ! Given a value, finds which bin marked by "bounds" the value falls
   ! into.
   pure elemental function find_bin(val) result(idx)
+    !$acc routine seq
     real(kind_phys), intent(in) :: val
 
     integer :: idx
