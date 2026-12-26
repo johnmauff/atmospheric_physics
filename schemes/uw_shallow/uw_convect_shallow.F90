@@ -370,7 +370,13 @@ contains
 
     ! GPU: all work on the device. The arguments are present-or-copied here;
     ! the bottom-to-top working copies exist only on the device.
-    !$acc data copyin(qmin, pint, zi, pmid, zm, pdel, pdeldry, u, v, qv0, ql0, qi0, t, s, tr0, &
+    ! qv0, ql0 and qi0 are sections of the constituent array tr0: the outer
+    ! region maps tr0 first, so inside it the sections are found present rather
+    ! than mapped on their own (which makes tr0 "partially present" when the cap
+    ! keeps the constituents on the host). With resident constituents this moves
+    ! nothing.
+    !$acc data copyin(tr0)
+    !$acc data copyin(qmin, pint, zi, pmid, zm, pdel, pdeldry, u, v, qv0, ql0, qi0, t, s, &
     !$acc     tke, pblh) &
     !$acc   copy(cush) &
     !$acc   copyout(cmfmc_sh, cmfsl, cmflq, flxprc_sh, flxsnw_sh, sten, uten, vten, trten, &
@@ -657,6 +663,7 @@ contains
     end if   ! errflg == 0
 
     !$acc end data
+    !$acc end data   ! tr0
 
   end subroutine uw_convect_shallow_run
 
