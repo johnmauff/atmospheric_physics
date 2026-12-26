@@ -367,18 +367,6 @@ contains
     real(kind_phys) :: jnk1d(ncol)
     real(kind_phys) :: jnk2d(ncol, pverp)
 
-    ! Copies of arguments this scheme changes on the host, passed to the
-    ! vertical diffusion schemes in its place. Those schemes run on the GPU,
-    ! and in a GPU build these arguments are already device data: their
-    ! present-or-copy clauses would use the device copy, which is stale while
-    ! this host scheme updates kvm, kvh, cgh, cgs and tauresx/y. Local arrays
-    ! are never device data, so the schemes copy them in (and out).
-    real(kind_phys) :: kvm_copy(ncol, pverp)
-    real(kind_phys) :: kvh_copy(ncol, pverp)
-    real(kind_phys) :: cgh_copy(ncol, pverp)
-    real(kind_phys) :: cgs_copy(ncol, pverp)
-    real(kind_phys) :: tauresx_copy(ncol)
-    real(kind_phys) :: tauresy_copy(ncol)
     real(kind_phys) :: zero(ncol)
     real(kind_phys) :: es                         ! Saturation vapor pressure
     real(kind_phys) :: qs                         ! Saturation specific humidity
@@ -393,27 +381,54 @@ contains
          const_wv_idx, errflg, errmsg)
     if (errflg /= 0) return
 
-    ! Initialize dummy variables to pass into diffusion solver.
-    zero(:) = 0._kind_phys
+    cnst_fixed_ubc(:1) = .false.
 
-    ! Set initial state
-    ufd(:ncol, :) = u(:ncol, :)
-    vfd(:ncol, :) = v(:ncol, :)
-    tfd(:ncol, :) = t(:ncol, :)
-    qvfd(:ncol, :) = qv(:ncol, :)
-    qlfd(:ncol, :) = ql(:ncol, :)
+    ! GPU: one data region for the whole scheme. The kernels below and the
+    ! routines called (trbintd, caleddy, the diffusion solver) find their
+    ! arrays on the device; the data clauses copy only what is not already
+    ! there.
+    !$acc data copyin(t, qv, ql, qi, rhoi, dpidz_sq, cldn, z, zi, pmid, pint, u, v, &
+    !$acc             taux, tauy, shflx, qflx, ksrftms, dragblj, qrl, wsedl, cnst_fixed_ubc) &
+    !$acc      copy(kvm, kvh, tauresx, tauresy) &
+    !$acc      copyout(s2, n2, ri, kvq, rrho, ustar, pblh, pblhp, minpblh, cgh, cgs, &
+    !$acc              tpert, qpert, wpert, tke, tkes, wcap, wsed, turbtype, bprod, sprod, &
+    !$acc              sfi, sfuh, sflh, qlfd, chu, chs, cmu, cms, &
+    !$acc              kbase_o, ktop_o, ncvfin_o, kbase_mg, ktop_mg, ncvfin_mg, &
+    !$acc              kbase_f, ktop_f, ncvfin_f, wet, web, jtbu, jbbu, evhc, jt2slv, n2ht, n2hb, &
+    !$acc              lwp, opt_depth, radinvfrac, radf, wstar, wstar3fact, ebrk, wbrk, lbrk, &
+    !$acc              ricl, ghcl, shcl, smcl, ghi, shi, smi, rii, lengi, errorPBL) &
+    !$acc      create(ipbl, kvf, kvm_in, kvh_in, kvm_ce, kvh_ce, qt, sl, slv, slslope, qtslope, &
+    !$acc             qvfd, tfd, slfd, qtfd, ufd, vfd, ufd_out, vfd_out, slfd_out, qtfd_out, &
+    !$acc             ksrf, tau_damp_rate, ubc_mmr_dummy, jnk1d, jnk2d, zero)
 
-    ! Save kvm, kvh from previous timestep for use in the driver routines,
-    ! as the kvm and kvh inout arguments are overwritten during the iterative
-    ! process.
-    kvm_in(:, :pverp) = kvm(:, :pverp)
-    kvh_in(:, :pverp) = kvh(:, :pverp)
+    ! Initialize dummy variables to pass into diffusion solver, set initial
+    ! state, and save kvm, kvh from previous timestep for use in the driver
+    ! routines, as the kvm and kvh inout arguments are overwritten during the
+    ! iterative process.
+    !$acc parallel loop gang vector collapse(2) default(present)
+    do k = 1, pverp
+      do i = 1, ncol
+        if (k <= pver) then
+          ufd(i, k) = u(i, k)
+          vfd(i, k) = v(i, k)
+          tfd(i, k) = t(i, k)
+          qvfd(i, k) = qv(i, k)
+          qlfd(i, k) = ql(i, k)
+        end if
+        kvm_in(i, k) = kvm(i, k)
+        kvh_in(i, k) = kvh(i, k)
+        if (k == 1) then
+          zero(i) = 0._kind_phys
+          ! Calculate surface drag rate (initialized here)
+          ksrf(i) = 0._kind_phys
+        end if
+      end do
+    end do
 
     ! Prepare invariant drag coefficients for diffusion solver
     ! during the iterative process using CCPPized subroutines.
     !
     ! Calculate surface drag rate
-    ksrf(:ncol) = 0._kind_phys
     call implicit_surface_stress_add_drag_coefficient_run( &
       ncol   = ncol, &
       pver   = pver, &
@@ -426,10 +441,9 @@ contains
       ksrf   = ksrf(:ncol), &
       errmsg = errmsg, &
       errflg = errflg)
-    if (errflg /= 0) return
 
     ! Add TMS surface drag rate
-    call turbulent_mountain_stress_add_drag_coefficient_run( &
+    if (errflg == 0) call turbulent_mountain_stress_add_drag_coefficient_run( &
       ncol = ncol, &
       pver = pver, &
       ksrftms = ksrftms(:ncol), &
@@ -437,10 +451,9 @@ contains
       ksrf = ksrf(:ncol), &
       errmsg = errmsg, &
       errflg = errflg)
-    if (errflg /= 0) return
 
     ! Based on the drag coefficients, calculate wind damping rates
-    call vertical_diffusion_wind_damping_rate_run( &
+    if (errflg == 0) call vertical_diffusion_wind_damping_rate_run( &
       ncol=ncol, &
       pver=pver, &
       gravit=gravit, &
@@ -450,10 +463,11 @@ contains
       tau_damp_rate=tau_damp_rate(:ncol, :pver), &
       errmsg=errmsg, &
       errflg=errflg)
-    if (errflg /= 0) return
 
-    ! Iterative loop:
+    ! Iterative loop (not entered after an error above; an error in it ends it):
     iturb_loop: do iturb = 1, nturb
+
+      if (errflg /= 0) exit iturb_loop
 
       ! Total stress includes 'tms'.
       ! Here, in computing 'tms', we can use either iteratively changed 'ufd,vfd' or the
@@ -462,12 +476,15 @@ contains
       ! updated wind is used here.
 
       ! Compute ustar
-      rrho(:ncol) = calc_ideal_gas_rrho(rair, tfd(:ncol, pver), pmid(:ncol, pver))
-      ustar(:ncol) = calc_friction_velocity(taux(:ncol) - ksrftms(:ncol)*ufd(:ncol, pver), & ! Zonal wind stress
-                                            tauy(:ncol) - ksrftms(:ncol)*vfd(:ncol, pver), & ! Meridional wind stress
-                                            rrho(:ncol))
+      !$acc parallel loop gang vector default(present)
+      do i = 1, ncol
+        rrho(i) = calc_ideal_gas_rrho(rair, tfd(i, pver), pmid(i, pver))
+        ustar(i) = calc_friction_velocity(taux(i) - ksrftms(i)*ufd(i, pver), & ! Zonal wind stress
+                                          tauy(i) - ksrftms(i)*vfd(i, pver), & ! Meridional wind stress
+                                          rrho(i))
 
-      minpblh(:ncol) = 100.0_kind_phys*ustar(:ncol)   ! By construction, 'minpblh' is larger than 1 [m] when 'ustar_min = 0.01'.
+        minpblh(i) = 100.0_kind_phys*ustar(i)   ! By construction, 'minpblh' is larger than 1 [m] when 'ustar_min = 0.01'.
+      end do
 
       ! Calculate (qt,sl,n2,s2,ri) from a given set of (t,qv,ql,qi,u,v)
       call trbintd( &
@@ -478,27 +495,47 @@ contains
 
       ! Save initial (i.e., before iterative diffusion) profile of (qt,sl) at each iteration.
       ! Only necessary for (qt,sl) not (u,v) because (qt,sl) are newly calculated variables.
-      if (iturb == 1) then
-        qt(:ncol, :) = qtfd(:ncol, :, 1)
-        sl(:ncol, :) = slfd(:ncol, :)
-      end if
+      ! Get free atmosphere exchange coefficients. This 'kvf' is not used in UW moist PBL scheme.
+      !
+      ! Depending on model timestep and iteration number, kvh and kvm input to caleddy
+      ! as the initial guess of bprod, sprod
+      ! differ as necessary for 'wstar-based' entrainment closure:
+      ! first iteration of first model timestep: use free tropospheric value or zero;
+      ! further iterations or non-first model timesteps: use value from
+      ! previous iteration or previous timestep.
+      !$acc parallel loop gang vector collapse(2) default(present)
+      do k = 1, pverp
+        do i = 1, ncol
+          if (iturb == 1 .and. k <= pver) then
+            qt(i, k) = qtfd(i, k, 1)
+            sl(i, k) = slfd(i, k)
+          end if
 
-      ! Get free atmosphere exchange coefficients. This 'kvf' is not used in UW moist PBL scheme
-      if (use_kvf) then
-        kvf(:ncol, :) = 0.0_kind_phys
-        do k = ntop_eddy, nbot_eddy - 1
-          do i = 1, ncol
+          if (use_kvf) then
+            ! kvf(:, k+1) for k = ntop_eddy..nbot_eddy-1; 0 elsewhere.
             ! mixing length squared (ml2) is fixed parameter value from ntop_eddy+1 to nbot_eddy, otherwise 0
-            if(k >= ntop_eddy+1 .and. k <= nbot_eddy) then
-              kvf(i, k + 1) = calc_eddy_flux_coefficient(ml2, ri(i, k), s2(i, k))
+            if (k >= ntop_eddy + 1 .and. k <= nbot_eddy) then
+              if (k - 1 >= ntop_eddy + 1 .and. k - 1 <= nbot_eddy) then
+                kvf(i, k) = calc_eddy_flux_coefficient(ml2, ri(i, k - 1), s2(i, k - 1))
+              else
+                kvf(i, k) = calc_eddy_flux_coefficient(0.0_kind_phys, ri(i, k - 1), s2(i, k - 1))
+              end if
             else
-              kvf(i, k + 1) = calc_eddy_flux_coefficient(0.0_kind_phys, ri(i, k), s2(i, k))
+              kvf(i, k) = 0.0_kind_phys
             end if
-          end do
+          else
+            kvf(i, k) = 0._kind_phys
+          end if
+
+          if (iturb == 1 .and. is_first_timestep) then
+            kvh_ce(i, k) = kvf(i, k)
+            kvm_ce(i, k) = kvf(i, k)
+          else
+            kvh_ce(i, k) = kvh(i, k)
+            kvm_ce(i, k) = kvm(i, k)
+          end if
         end do
-      else
-        kvf = 0._kind_phys
-      end if
+      end do
 
       ! caleddy driver subroutine:
       !
@@ -506,21 +543,6 @@ contains
       ! a given (kvh,kvm) which are used only for initializing (bprod,sprod) at
       ! the first part of caleddy. (bprod,sprod) are fully updated at the end of
       ! caleddy after calculating (kvh,kvm)
-      !
-      ! Depending on model timestep and iteration number, kvh and kvm input to caleddy
-      ! as the initial guess of bprod, sprod
-      ! differ as necessary for 'wstar-based' entrainment closure.
-      if (iturb == 1 .and. is_first_timestep) then
-        ! First iteration of first model timestep: Use free tropospheric value or zero.
-        kvh_ce = kvf
-        kvm_ce = kvf
-      else
-        ! Further iterations or non-first model timesteps: use value from
-        ! previous iteration or previous timestep.
-        kvh_ce = kvh
-        kvm_ce = kvm
-      end if
-
       call caleddy(ncol, pver, &
                    slfd, qtfd, qlfd, slv, ufd, &
                    vfd, pint, z, zi, &
@@ -552,13 +574,15 @@ contains
 
       if (trim(errmsg) /= "") then
         errflg = 1
-        return
+        exit iturb_loop
       end if
 
       ! Calculate errorPBL to check whether PBL produced convergent solutions or not.
       if (iturb == nturb) then
+        !$acc parallel loop gang vector default(present) private(k)
         do i = 1, ncol
           errorPBL(i) = 0._kind_phys
+          !$acc loop seq
           do k = 1, pver
             errorPBL(i) = errorPBL(i) + (kvh(i, k) - kvh_ce(i, k))**2
           end do
@@ -571,21 +595,33 @@ contains
       ! sprod) in 'caleddy' at the next iteration step.
       !
       ! This is updated from the values from the output of caleddy
-      ! and from the initial input to caleddy
-      if (iturb > 1) then
-        kvm(:ncol, :) = lambda*kvm(:ncol, :) + (1._kind_phys - lambda)*kvm_ce(:ncol, :)
-        kvh(:ncol, :) = lambda*kvh(:ncol, :) + (1._kind_phys - lambda)*kvh_ce(:ncol, :)
-      end if
-
+      ! and from the initial input to caleddy.
+      !
       ! Set nonlocal terms to zero for flux diagnostics, since not used by caleddy.
-      cgh(:ncol, :) = 0._kind_phys
-      cgs(:ncol, :) = 0._kind_phys
-
-      ! Each time we diffuse the original state
-      slfd(:ncol, :) = sl(:ncol, :)
-      qtfd(:ncol, :, 1) = qt(:ncol, :)
-      ufd(:ncol, :) = u(:ncol, :)
-      vfd(:ncol, :) = v(:ncol, :)
+      !
+      ! Each time we diffuse the original state.
+      !$acc parallel loop gang vector collapse(2) default(present)
+      do k = 1, pverp
+        do i = 1, ncol
+          if (iturb > 1) then
+            kvm(i, k) = lambda*kvm(i, k) + (1._kind_phys - lambda)*kvm_ce(i, k)
+            kvh(i, k) = lambda*kvh(i, k) + (1._kind_phys - lambda)*kvh_ce(i, k)
+          end if
+          cgh(i, k) = 0._kind_phys
+          cgs(i, k) = 0._kind_phys
+          if (k <= pver) then
+            slfd(i, k) = sl(i, k)
+            qtfd(i, k, 1) = qt(i, k)
+            ufd(i, k) = u(i, k)
+            vfd(i, k) = v(i, k)
+            ufd_out(i, k) = 0._kind_phys
+            vfd_out(i, k) = 0._kind_phys
+            slfd_out(i, k) = 0._kind_phys
+            qtfd_out(i, k, 1) = 0._kind_phys
+          end if
+          if (k == 1) ubc_mmr_dummy(i, 1) = 0._kind_phys
+        end do
+      end do
 
       ! Diffuse initial profile of each time step using a given (kvh_out,kvm_out)
       ! Call the CCPPized subroutines for the diffusion solver
@@ -594,12 +630,6 @@ contains
       ! Notes:
       ! - there is no molecular diffusion used here.
       ! - in tracers, only water vapor is diffused (ncnst = 1)
-      ufd_out(:, :) = 0._kind_phys
-      vfd_out(:, :) = 0._kind_phys
-      slfd_out(:, :) = 0._kind_phys
-      kvm_copy(:ncol, :pverp) = kvm(:ncol, :pverp)
-      tauresx_copy(:ncol) = tauresx(:ncol)
-      tauresy_copy(:ncol) = tauresy(:ncol)
       call vertical_diffusion_diffuse_horizontal_momentum_run( &
         ncol=ncol, &
         pver=pver, &
@@ -616,7 +646,7 @@ contains
         taux=taux(:ncol), &
         tauy=tauy(:ncol), &
         tau_damp_rate=tau_damp_rate(:ncol, :pver), & ! tau damp rate from above
-        kvm=kvm_copy(:ncol, :pverp), &
+        kvm=kvm(:ncol, :pverp), &
         ksrftms=ksrftms(:ncol), &
         dragblj=dragblj(:ncol, :pver), &
         dpidz_sq=dpidz_sq(:ncol, :pverp), & ! moist
@@ -625,8 +655,8 @@ contains
         dse0=slfd(:ncol, :pver), &
         ! input/output
         ! (not actually updated since itaures = .false. in this internal call.)
-        tauresx=tauresx_copy(:ncol), &
-        tauresy=tauresy_copy(:ncol), &
+        tauresx=tauresx(:ncol), &
+        tauresy=tauresy(:ncol), &
         ! below output
         u1=ufd_out(:ncol, :pver), &
         v1=vfd_out(:ncol, :pver), &
@@ -639,19 +669,19 @@ contains
         errmsg=errmsg, &
         errflg=errflg)
 
-      if (errflg /= 0) return
-
-      tauresx(:ncol) = tauresx_copy(:ncol)
-      tauresy(:ncol) = tauresy_copy(:ncol)
+      if (errflg /= 0) exit iturb_loop
 
       ! Update u, v, dse with updated iterative values after diffusion solver
-      ufd(:, :pver) = ufd_out(:, :pver)
-      vfd(:, :pver) = vfd_out(:, :pver)
-      slfd(:, :pver) = slfd_out(:, :pver)
+      !$acc parallel loop gang vector collapse(2) default(present)
+      do k = 1, pver
+        do i = 1, ncol
+          ufd(i, k) = ufd_out(i, k)
+          vfd(i, k) = vfd_out(i, k)
+          slfd(i, k) = slfd_out(i, k)
+        end do
+      end do
 
       ! Diffuse dry static energy
-      kvh_copy(:ncol, :pverp) = kvh(:ncol, :pverp)
-      cgh_copy(:ncol, :pverp) = cgh(:ncol, :pverp)
       call vertical_diffusion_diffuse_dry_static_energy_run( &
         ncol=ncol, &
         pver=pver, &
@@ -661,24 +691,19 @@ contains
         rhoi=rhoi(:ncol, :pverp), &
         shflx=shflx(:ncol), &
         dse_top=zero(:ncol), & ! = zero
-        kvh=kvh_copy(:ncol, :pverp), &
-        cgh=cgh_copy(:ncol, :pverp), &
+        kvh=kvh(:ncol, :pverp), &
+        cgh=cgh(:ncol, :pverp), &
         dpidz_sq=dpidz_sq(:ncol, :pverp), & ! moist
         ! input/output
         dse=slfd(:ncol, :pver), &
         errmsg=errmsg, &
         errflg=errflg)
 
-      if (errflg /= 0) return
+      if (errflg /= 0) exit iturb_loop
 
       ! Diffuse tracers
       ! Only water vapor is actually diffused here; all constituent indices are subset to just water vapor,
       ! or sized 1, in order to be compatible with the underlying CCPPized subroutine.
-      ubc_mmr_dummy(:ncol, :1) = 0._kind_phys
-      cnst_fixed_ubc(:1) = .false.
-
-      qtfd_out(:, :, :) = 0._kind_phys
-      cgs_copy(:ncol, :pverp) = cgs(:ncol, :pverp)
       call vertical_diffusion_diffuse_tracers_run( &
         ncol = ncol, &
         pver = pver, &
@@ -691,9 +716,9 @@ contains
         t = t(:ncol, :pver), &
         rhoi = rhoi(:ncol, :pverp), &
         cflx = qflx(:ncol, const_wv_idx:const_wv_idx), & ! subset to water vapor only.
-        kvh = kvh_copy(:ncol, :pverp), &
-        kvq = kvh_copy(:ncol, :pverp), & ! [sic] kvh used for kvq here.
-        cgs = cgs_copy(:ncol, :pverp), &
+        kvh = kvh(:ncol, :pverp), &
+        kvq = kvh(:ncol, :pverp), & ! [sic] kvh used for kvq here.
+        cgs = cgs(:ncol, :pverp), &
         qmincg = zero(:ncol), &
         dpidz_sq = dpidz_sq(:ncol, :pverp), & ! moist
         ! upper boundary conditions from ubc module
@@ -704,16 +729,16 @@ contains
         errmsg = errmsg, &
         errflg = errflg)
 
-      if (errflg /= 0) return
+      if (errflg /= 0) exit iturb_loop
 
-      ! update q with after in iterative process.
-      qtfd(:ncol, :pver, :1) = qtfd_out(:ncol, :pver, :1)
-
-      ! Retrieve (tfd,qvfd,qlfd) from (slfd,qtfd) in order to
-      ! use 'trbintd' at the next iteration.
-
+      ! Update q with after in iterative process, and retrieve
+      ! (tfd,qvfd,qlfd) from (slfd,qtfd) in order to use 'trbintd' at the
+      ! next iteration.
+      !$acc parallel loop gang vector collapse(2) default(present) &
+      !$acc   private(templ, temps, es, qs)
       do k = 1, pver
         do i = 1, ncol
+          qtfd(i, k, 1) = qtfd_out(i, k, 1)
           ! ----------------------------------------------------- !
           ! Compute the condensate 'qlfd' in the updated profiles !
           ! ----------------------------------------------------- !
@@ -739,7 +764,16 @@ contains
 
     end do iturb_loop  ! End of 'iturb' iteration
 
-    kvq(:ncol, :) = kvh(:ncol, :)
+    if (errflg == 0) then
+      !$acc parallel loop gang vector collapse(2) default(present)
+      do k = 1, pverp
+        do i = 1, ncol
+          kvq(i, k) = kvh(i, k)
+        end do
+      end do
+    end if
+
+    !$acc end data
 
   end subroutine bretherton_park_diff_run
 

@@ -52,6 +52,26 @@ module eddy_diff
   real(kind_phys),         parameter :: cleng          =  3._kind_phys        !  Order of 'leng' when choice_leng = 'origin' [ no unit ]
   character(len=6), parameter :: choice_tkes    = 'ibprod'      ! 'ibprod' (include tkes in computing bprod), 'ebprod'(exclude)
 
+  ! The character choices as logical constants, so the device code compares no strings.
+  logical,          parameter :: sftype_d    = ( sftype .eq. 'd' )
+  logical,          parameter :: sftype_l    = ( sftype .eq. 'l' )
+  logical,          parameter :: sftype_z    = ( sftype .eq. 'z' )
+  logical,          parameter :: ramp_cldeff = ( choice_evhc .eq. 'ramp' .or. choice_radf .eq. 'ramp' )
+  logical,          parameter :: maxi_cldeff = ( choice_evhc .eq. 'maxi' .or. choice_radf .eq. 'maxi' )
+  logical,          parameter :: tkes_ibprod = ( choice_tkes .eq. 'ibprod' )
+  logical,          parameter :: tkes_ebprod = ( choice_tkes .eq. 'ebprod' )
+  logical,          parameter :: srcl_remove = ( choice_SRCL .eq. 'remove' )
+  logical,          parameter :: srcl_nonamb = ( choice_SRCL .eq. 'nonamb' )
+  logical,          parameter :: tunl_rampcl = ( choice_tunl .eq. 'rampcl' )
+  logical,          parameter :: tunl_rampsl = ( choice_tunl .eq. 'rampsl' )
+  logical,          parameter :: leng_origin = ( choice_leng .eq. 'origin' )
+  logical,          parameter :: evhc_orig   = ( choice_evhc .eq. 'orig' )
+  logical,          parameter :: evhc_ramp   = ( choice_evhc .eq. 'ramp' )
+  logical,          parameter :: evhc_maxi   = ( choice_evhc .eq. 'maxi' )
+  logical,          parameter :: radf_orig   = ( choice_radf .eq. 'orig' )
+  logical,          parameter :: radf_ramp   = ( choice_radf .eq. 'ramp' )
+  logical,          parameter :: radf_maxi   = ( choice_radf .eq. 'maxi' )
+
   real(kind_phys)                    :: lbulk_max      =  40.e3_kind_phys     ! Maximum master length scale designed to address issues in the
                                                                 ! upper atmosphere where vertical model resolution is coarse [ m ].
                                                                 ! In order not to disturb turbulence characteristics in the lower
@@ -142,6 +162,11 @@ module eddy_diff
   integer                     :: nbot_turb                      ! Bottom interface level to which turbulent vertical diff
                                                                 ! is applied ( = pver )
 
+  ! Device copies of the constants above (set in init_eddy_diff), for the
+  ! routines the GPU kernels run.
+  !$acc declare create(cpair, rair, zvir, latvap, latice, latsub, g, vk, ntop_turb, nbot_turb)
+  !$acc declare create(lbulk_max, leng_max, a2l, b123, ncvmax)
+
 contains
 
   !============================================================================ !
@@ -207,19 +232,23 @@ contains
     allocate(leng_max(pver))
     leng_max = leng_max_in
 
+    !$acc update device(cpair, rair, zvir, latvap, latice, latsub, g, vk, ntop_turb, nbot_turb)
+    !$acc update device(lbulk_max, leng_max, a2l, b123, ncvmax)
+
   end subroutine init_eddy_diff
 
   !=============================================================================== !
   !                                                                                !
   !=============================================================================== !
   
-  subroutine sfdiag( ncol    , pver    , qt      , ql      , sl      , &
-                     pi      , pm      , zi      , cld     , sfi     , sfuh    , &
-                     sflh    , slslope , qtslope )
+  subroutine sfdiag_column( icol    , pver    , qt      , ql      , sl      , &
+                            pi      , pm      , zi      , cld     , sfi     , sfuh    , &
+                            sflh    , slslope , qtslope )
     !----------------------------------------------------------------------- ! 
     !                                                                        !
     ! Purpose: Interface for calculating saturation fractions  at upper and  ! 
     !          lower-half layers, & interfaces for use by turbulence scheme  !
+    !          for column icol (the former all-column sfdiag, per column).   !
     !                                                                        !
     ! Method : Various but 'l' should be chosen for consistency.             !
     !                                                                        ! 
@@ -230,6 +259,7 @@ contains
     ! S.Park : The computed saturation fractions are repeatedly              !
     !          used to compute buoyancy coefficients in'trbintd' & 'caleddy'.!  
     !----------------------------------------------------------------------- !
+    !$acc routine seq
 
     use wv_saturation,    only: qsat
 
@@ -237,35 +267,33 @@ contains
     ! Input arguments !
     ! --------------- !
 
-    integer,  intent(in)  :: ncol
+    integer,  intent(in)  :: icol
     integer,  intent(in)  :: pver
 
-    real(kind_phys), intent(in)  :: sl(ncol,pver)      ! Liquid water static energy [ J/kg ]
-    real(kind_phys), intent(in)  :: qt(ncol,pver)      ! Total water specific humidity [ kg/kg ]
-    real(kind_phys), intent(in)  :: ql(ncol,pver)      ! Liquid water specific humidity [ kg/kg ]
-    real(kind_phys), intent(in)  :: pi(ncol,pver+1)    ! Interface pressures [ Pa ]
-    real(kind_phys), intent(in)  :: pm(ncol,pver)      ! Layer mid-point pressures [ Pa ]
-    real(kind_phys), intent(in)  :: zi(ncol,pver+1)    ! Interface heights [ m ]
-    real(kind_phys), intent(in)  :: cld(ncol,pver)     ! Stratiform cloud fraction [ fraction ]
-    real(kind_phys), intent(in)  :: slslope(ncol,pver) ! Slope of 'sl' in each layer
-    real(kind_phys), intent(in)  :: qtslope(ncol,pver) ! Slope of 'qt' in each layer
+    real(kind_phys), intent(in)  :: sl(:,:)      ! Liquid water static energy [ J/kg ]
+    real(kind_phys), intent(in)  :: qt(:,:)      ! Total water specific humidity [ kg/kg ]
+    real(kind_phys), intent(in)  :: ql(:,:)      ! Liquid water specific humidity [ kg/kg ]
+    real(kind_phys), intent(in)  :: pi(:,:)      ! Interface pressures [ Pa ]
+    real(kind_phys), intent(in)  :: pm(:,:)      ! Layer mid-point pressures [ Pa ]
+    real(kind_phys), intent(in)  :: zi(:,:)      ! Interface heights [ m ]
+    real(kind_phys), intent(in)  :: cld(:,:)     ! Stratiform cloud fraction [ fraction ]
+    real(kind_phys), intent(in)  :: slslope(:,:) ! Slope of 'sl' in each layer
+    real(kind_phys), intent(in)  :: qtslope(:,:) ! Slope of 'qt' in each layer
 
     ! ---------------- !
     ! Output arguments !
     ! ---------------- !
 
-    real(kind_phys), intent(out) :: sfi(ncol,pver+1)   ! Interfacial layer saturation fraction [ fraction ]
-    real(kind_phys), intent(out) :: sfuh(ncol,pver)    ! Saturation fraction in upper half-layer [ fraction ]
-    real(kind_phys), intent(out) :: sflh(ncol,pver)    ! Saturation fraction in lower half-layer [ fraction ]
+    real(kind_phys), intent(inout) :: sfi(:,:)   ! Interfacial layer saturation fraction [ fraction ]
+    real(kind_phys), intent(inout) :: sfuh(:,:)  ! Saturation fraction in upper half-layer [ fraction ]
+    real(kind_phys), intent(inout) :: sflh(:,:)  ! Saturation fraction in lower half-layer [ fraction ]
 
     ! --------------- !
     ! Local Variables !
     ! --------------- !
 
-    integer               :: i                   ! Longitude index
     integer               :: k                   ! Vertical index
     integer               :: km1                 ! k-1
-    integer               :: status              ! Status returned by function calls
     real(kind_phys)              :: sltop, slbot        ! sl at top/bot of grid layer
     real(kind_phys)              :: qttop, qtbot        ! qt at top/bot of grid layer
     real(kind_phys)              :: tltop, tlbot  ! Liquid water temperature at top/bot of grid layer
@@ -273,78 +301,64 @@ contains
     real(kind_phys)              :: qxm                 ! Sat excess at midpoint
     real(kind_phys)              :: es               ! Saturation vapor pressure
     real(kind_phys)              :: qs               ! Saturation spec. humidity
-    real(kind_phys)              :: cldeff(ncol,pver)  ! Effective Cloud Fraction [ fraction ]
+    real(kind_phys)              :: cldeff           ! Effective Cloud Fraction [ fraction ]
 
     ! ----------------------- !
     ! Main Computation Begins ! 
     ! ----------------------- !
 
-    sfi(1:ncol,:)    = 0._kind_phys
-    sfuh(1:ncol,:)   = 0._kind_phys
-    sflh(1:ncol,:)   = 0._kind_phys
-    cldeff(1:ncol,:) = 0._kind_phys
+    do k = 1, pver
+       sfi(icol,k)  = 0._kind_phys
+       sfuh(icol,k) = 0._kind_phys
+       sflh(icol,k) = 0._kind_phys
+    end do
+    sfi(icol,pver+1) = 0._kind_phys
 
-    select case (sftype)
-    case ('d')
+    if (sftype_d) then
        ! ----------------------------------------------------------------------- !
        ! Simply use the given stratus fraction ('horizontal' cloud partitioning) !
        ! ----------------------------------------------------------------------- !
        do k = ntop_turb + 1, nbot_turb
           km1 = k - 1
-          do i = 1, ncol
-             sfuh(i,k) = cld(i,k)
-             sflh(i,k) = cld(i,k)
-             sfi(i,k)  = 0.5_kind_phys * ( sflh(i,km1) + min( sflh(i,km1), sfuh(i,k) ) )
-          end do
+          sfuh(icol,k) = cld(icol,k)
+          sflh(icol,k) = cld(icol,k)
+          sfi(icol,k)  = 0.5_kind_phys * ( sflh(icol,km1) + min( sflh(icol,km1), sfuh(icol,k) ) )
        end do
-       do i = 1, ncol
-          sfi(i,pver+1) = sflh(i,pver) 
-       end do
-    case ('l')
+       sfi(icol,pver+1) = sflh(icol,pver) 
+    else if (sftype_l) then
        ! ------------------------------------------ !
        ! Use modified stratus fraction partitioning !
        ! ------------------------------------------ !
        do k = ntop_turb + 1, nbot_turb
           km1 = k - 1
-          do i = 1, ncol
-             cldeff(i,k) = cld(i,k)
-             sfuh(i,k)   = cld(i,k)
-             sflh(i,k)   = cld(i,k)
-             if( ql(i,k) .lt. qmin ) then
-                 sfuh(i,k) = 0._kind_phys
-                 sflh(i,k) = 0._kind_phys
-             end if
-           ! Modification : The contribution of ice should be carefully considered.
-             if( choice_evhc .eq. 'ramp' .or. choice_radf .eq. 'ramp' ) then 
-                 cldeff(i,k) = cld(i,k) * min( ql(i,k) / qmin, 1._kind_phys )
-                 sfuh(i,k)   = cldeff(i,k)
-                 sflh(i,k)   = cldeff(i,k)
-             elseif( choice_evhc .eq. 'maxi' .or. choice_radf .eq. 'maxi' ) then 
-                 cldeff(i,k) = cld(i,k)
-                 sfuh(i,k)   = cldeff(i,k)
-                 sflh(i,k)   = cldeff(i,k)
-             endif
-           ! At the stratus top, take the minimum interfacial saturation fraction
-             sfi(i,k) = 0.5_kind_phys * ( sflh(i,km1) + min( sfuh(i,k), sflh(i,km1) ) )
-           ! Modification : Currently sfi at the top and surface interfaces are set to be zero.
-           !                Also, sfuh and sflh in the top model layer is set to be zero.
-           !                However, I may need to set 
-           !                         do i = 1, ncol
-           !                            sfi(i,pver+1) = sflh(i,pver) 
-           !                         end do
-           !                for treating surface-based fog. 
-           ! OK. I added below block similar to the other cases.
-          end do
+          cldeff       = cld(icol,k)
+          sfuh(icol,k) = cld(icol,k)
+          sflh(icol,k) = cld(icol,k)
+          if( ql(icol,k) .lt. qmin ) then
+              sfuh(icol,k) = 0._kind_phys
+              sflh(icol,k) = 0._kind_phys
+          end if
+        ! Modification : The contribution of ice should be carefully considered.
+          if( ramp_cldeff ) then 
+              cldeff       = cld(icol,k) * min( ql(icol,k) / qmin, 1._kind_phys )
+              sfuh(icol,k) = cldeff
+              sflh(icol,k) = cldeff
+          elseif( maxi_cldeff ) then 
+              cldeff       = cld(icol,k)
+              sfuh(icol,k) = cldeff
+              sflh(icol,k) = cldeff
+          endif
+        ! At the stratus top, take the minimum interfacial saturation fraction
+          sfi(icol,k) = 0.5_kind_phys * ( sflh(icol,km1) + min( sfuh(icol,k), sflh(icol,km1) ) )
+        ! Modification : Currently sfi at the top and surface interfaces are set to be zero.
+        !                Also, sfuh and sflh in the top model layer is set to be zero.
+        !                However, I may need to set 
+        !                         sfi(i,pver+1) = sflh(i,pver) 
+        !                for treating surface-based fog. 
+        ! OK. I added below block similar to the other cases.
        end do
-       do i = 1, ncol
-          sfi(i,pver+1) = sflh(i,pver)
-       end do
-    case ('u')
-       ! ------------------------------------------------------------------------- !
-       ! Use unsaturated buoyancy - since sfi, sfuh, sflh have already been zeroed !
-       ! nothing more need be done for this case.                                  !
-       ! ------------------------------------------------------------------------- !
-    case ('z')
+       sfi(icol,pver+1) = sflh(icol,pver)
+    else if (sftype_z) then
        ! ------------------------------------------------------------------------- !
        ! Calculate saturation fraction based on whether the air just above or just !
        ! below the interface is saturated, i.e. with vertical cloud partitioning.  !
@@ -362,46 +376,43 @@ contains
        ! ------------------------------------------------------------------------- !
        do k = ntop_turb + 1, nbot_turb
           km1 = k - 1
-          do i = 1, ncol
-             ! Compute saturation excess at the mid-point of layer k
-             sltop    = sl(i,k) + slslope(i,k) * ( pi(i,k) - pm(i,k) )      
-             qttop    = qt(i,k) + qtslope(i,k) * ( pi(i,k) - pm(i,k) )
-             tltop = ( sltop - g * zi(i,k) ) / cpair 
-             call qsat( tltop, pi(i,k), es, qs)
-             qxtop    = qttop - qs
-             slbot    = sl(i,k) + slslope(i,k) * ( pi(i,k+1) - pm(i,k) )      
-             qtbot    = qt(i,k) + qtslope(i,k) * ( pi(i,k+1) - pm(i,k) )
-             tlbot = ( slbot - g * zi(i,k+1) ) / cpair 
-             call qsat( tlbot, pi(i,k+1), es, qs)
-             qxbot    = qtbot - qs
-             qxm      = qxtop + ( qxbot - qxtop ) * ( pm(i,k) - pi(i,k) ) / ( pi(i,k+1) - pi(i,k) )
-             ! Find the saturation fraction sfuh(i,k) of the upper half of layer k.
-             if( ( qxtop .lt. 0._kind_phys ) .and. ( qxm .lt. 0._kind_phys ) ) then
-                   sfuh(i,k) = 0._kind_phys
-             else if( ( qxtop .gt. 0._kind_phys ) .and. ( qxm .gt. 0._kind_phys ) ) then
-                   sfuh(i,k) = 1._kind_phys
-             else ! Either qxm < 0 and qxtop > 0 or vice versa
-                   sfuh(i,k) = max( qxtop, qxm ) / abs( qxtop - qxm )
-             end if
-             ! Combine with sflh(i) (still for layer k-1) to get interfac layer saturation fraction
-             sfi(i,k) = 0.5_kind_phys * ( sflh(i,k-1) + min( sflh(i,k-1), sfuh(i,k) ) )
-             ! Update sflh to be for the lower half of layer k.
-             if( ( qxbot .lt. 0._kind_phys ) .and. ( qxm .lt. 0._kind_phys ) ) then
-                   sflh(i,k) = 0._kind_phys
-             else if( ( qxbot .gt. 0._kind_phys ) .and. ( qxm .gt. 0._kind_phys ) ) then
-                   sflh(i,k) = 1._kind_phys
-             else ! Either qxm < 0 and qxbot > 0 or vice versa
-                   sflh(i,k) = max( qxbot, qxm ) / abs( qxbot - qxm )
-             end if
-          end do  ! i
+          ! Compute saturation excess at the mid-point of layer k
+          sltop    = sl(icol,k) + slslope(icol,k) * ( pi(icol,k) - pm(icol,k) )      
+          qttop    = qt(icol,k) + qtslope(icol,k) * ( pi(icol,k) - pm(icol,k) )
+          tltop = ( sltop - g * zi(icol,k) ) / cpair 
+          call qsat( tltop, pi(icol,k), es, qs)
+          qxtop    = qttop - qs
+          slbot    = sl(icol,k) + slslope(icol,k) * ( pi(icol,k+1) - pm(icol,k) )      
+          qtbot    = qt(icol,k) + qtslope(icol,k) * ( pi(icol,k+1) - pm(icol,k) )
+          tlbot = ( slbot - g * zi(icol,k+1) ) / cpair 
+          call qsat( tlbot, pi(icol,k+1), es, qs)
+          qxbot    = qtbot - qs
+          qxm      = qxtop + ( qxbot - qxtop ) * ( pm(icol,k) - pi(icol,k) ) / ( pi(icol,k+1) - pi(icol,k) )
+          ! Find the saturation fraction sfuh(i,k) of the upper half of layer k.
+          if( ( qxtop .lt. 0._kind_phys ) .and. ( qxm .lt. 0._kind_phys ) ) then
+                sfuh(icol,k) = 0._kind_phys
+          else if( ( qxtop .gt. 0._kind_phys ) .and. ( qxm .gt. 0._kind_phys ) ) then
+                sfuh(icol,k) = 1._kind_phys
+          else ! Either qxm < 0 and qxtop > 0 or vice versa
+                sfuh(icol,k) = max( qxtop, qxm ) / abs( qxtop - qxm )
+          end if
+          ! Combine with sflh(i) (still for layer k-1) to get interfac layer saturation fraction
+          sfi(icol,k) = 0.5_kind_phys * ( sflh(icol,k-1) + min( sflh(icol,k-1), sfuh(icol,k) ) )
+          ! Update sflh to be for the lower half of layer k.
+          if( ( qxbot .lt. 0._kind_phys ) .and. ( qxm .lt. 0._kind_phys ) ) then
+                sflh(icol,k) = 0._kind_phys
+          else if( ( qxbot .gt. 0._kind_phys ) .and. ( qxm .gt. 0._kind_phys ) ) then
+                sflh(icol,k) = 1._kind_phys
+          else ! Either qxm < 0 and qxbot > 0 or vice versa
+                sflh(icol,k) = max( qxbot, qxm ) / abs( qxbot - qxm )
+          end if
        end do ! k
-       do i = 1, ncol
-          sfi(i,pver+1) = sflh(i,pver)  ! Saturation fraction in the lowest half-layer. 
-       end do
-    end select
+       sfi(icol,pver+1) = sflh(icol,pver)  ! Saturation fraction in the lowest half-layer. 
+    end if
+    ! sftype 'u': use unsaturated buoyancy - since sfi, sfuh, sflh have already
+    ! been zeroed nothing more need be done for this case.
 
-  return
-  end subroutine sfdiag
+  end subroutine sfdiag_column
   
   !=============================================================================== !
   !                                                                                !
@@ -423,6 +434,9 @@ contains
     !                                                                        !
     ! Author: B. Stevens  ( Extracted from pbldiff, August, 2000 )           !
     !         Sungsu Park ( August 2006, May. 2008 )                         !
+    !                                                                        !
+    ! One GPU thread per column, levels in the former order; the data       !
+    ! clauses copy only what is not already on the device.                  !
     !----------------------------------------------------------------------- !
 
     use wv_saturation,    only: qsat
@@ -473,11 +487,10 @@ contains
 
     integer               :: i                                ! Longitude index
     integer               :: k, km1                           ! Level index
-    integer               :: status                           ! Status returned by function calls
 
-    real(kind_phys)              :: qs(ncol,pver)                   ! Saturation specific humidity
-    real(kind_phys)              :: es(ncol,pver)                   ! Saturation vapor pressure
-    real(kind_phys)              :: gam(ncol,pver)                  ! (l/cp)*(d(qs)/dT)
+    real(kind_phys)              :: qs                               ! Saturation specific humidity
+    real(kind_phys)              :: es                               ! Saturation vapor pressure
+    real(kind_phys)              :: gam                              ! (l/cp)*(d(qs)/dT)
     real(kind_phys)              :: rdz                              ! 1 / (delta z) between midpoints
     real(kind_phys)              :: dsldz                            ! 'delta sl / delta z' at interface
     real(kind_phys)              :: dqtdz                            ! 'delta qt / delta z' at interface
@@ -486,17 +499,30 @@ contains
     real(kind_phys)              :: bfact                            ! Buoyancy factor in n2 calculations
     real(kind_phys)              :: product                          ! Intermediate vars used to find slopes
     real(kind_phys)              :: dsldp_a, dqtdp_a                 ! Slopes across interface above
-    real(kind_phys)              :: dsldp_b(ncol), dqtdp_b(ncol)   ! Slopes across interface below
+    real(kind_phys)              :: dsldp_b, dqtdp_b                 ! Slopes across interface below
+    real(kind_phys)              :: chu_k, chs_k, cmu_k, cms_k       ! Interface buoyancy coefficients
+    real(kind_phys)              :: n2_k, s2_k, ri_k                 ! Interface (n2,s2,ri)
 
     ! ----------------------- !
     ! Main Computation Begins !
     ! ----------------------- !
 
-    ! Calculate conservative scalars (qt,sl,slv) and buoyancy coefficients at the layer mid-points.
-    ! Note that 'ntop_turb = 1', 'nbot_turb = pver'
-    do k = ntop_turb, nbot_turb
-       call qsat( t(1:ncol,k), pmid(1:ncol,k), es(1:ncol,k), qs(1:ncol,k), ncol, gam=gam(1:ncol,k))
-       do i = 1, ncol
+    ! present-or-copy clauses: no transfer when the arrays are already on the device
+    !$acc data copyin(z, u, v, t, pmid, zi, pi, cld, qv, ql, qi) &
+    !$acc      copyout(s2, n2, ri, qt, sfi, sfuh, sflh, sl, slv, chu, chs, cmu, cms, &
+    !$acc              slslope, qtslope)
+
+    !$acc parallel loop gang vector default(present) &
+    !$acc   private(k, km1, qs, es, gam, rdz, dsldz, dqtdz, ch, cm, bfact, product, &
+    !$acc           dsldp_a, dqtdp_a, dsldp_b, dqtdp_b, chu_k, chs_k, cmu_k, cms_k, &
+    !$acc           n2_k, s2_k, ri_k)
+    do i = 1, ncol
+
+       ! Calculate conservative scalars (qt,sl,slv) and buoyancy coefficients at the layer mid-points.
+       ! Note that 'ntop_turb = 1', 'nbot_turb = pver'
+       !$acc loop seq
+       do k = ntop_turb, nbot_turb
+          call qsat( t(i,k), pmid(i,k), es, qs, gam=gam)
           qt(i,k)  = qv(i,k) + ql(i,k) + qi(i,k) 
           sl(i,k)  = cpair * t(i,k) + g * z(i,k) - latvap * ql(i,k) - latsub * qi(i,k)
           slv(i,k) = sl(i,k) * ( 1._kind_phys + zvir * qt(i,k) )
@@ -506,103 +532,105 @@ contains
         ! are taken from the lowest mid point.
           bfact    = g / ( t(i,k) * ( 1._kind_phys + zvir * qv(i,k) - ql(i,k) - qi(i,k) ) )
           chu(i,k) = ( 1._kind_phys + zvir * qt(i,k) ) * bfact / cpair
-          chs(i,k) = ( ( 1._kind_phys + ( 1._kind_phys + zvir ) * gam(i,k) * cpair * t(i,k) / latvap ) / ( 1._kind_phys + gam(i,k) ) ) * bfact / cpair
+          chs(i,k) = ( ( 1._kind_phys + ( 1._kind_phys + zvir ) * gam * cpair * t(i,k) / latvap ) / ( 1._kind_phys + gam ) ) * bfact / cpair
           cmu(i,k) = zvir * bfact * t(i,k)
           cms(i,k) = latvap * chs(i,k)  -  bfact * t(i,k)
        end do
-    end do
 
-    do i = 1, ncol
        chu(i,pver+1) = chu(i,pver)
        chs(i,pver+1) = chs(i,pver)
        cmu(i,pver+1) = cmu(i,pver)
        cms(i,pver+1) = cms(i,pver)
-    end do
 
-    ! Compute slopes of conserved variables sl, qt within each layer k. 
-    ! 'a' indicates the 'above' gradient from layer k-1 to layer k and 
-    ! 'b' indicates the 'below' gradient from layer k   to layer k+1.
-    ! We take a smaller (in absolute value)  of these gradients as the
-    ! slope within layer k. If they have opposite signs,   gradient in 
-    ! layer k is taken to be zero. I should re-consider whether   this
-    ! profile reconstruction is the best or not.
-    ! This is similar to the profile reconstruction used in the UWShCu. 
+       ! Compute slopes of conserved variables sl, qt within each layer k. 
+       ! 'a' indicates the 'above' gradient from layer k-1 to layer k and 
+       ! 'b' indicates the 'below' gradient from layer k   to layer k+1.
+       ! We take a smaller (in absolute value)  of these gradients as the
+       ! slope within layer k. If they have opposite signs,   gradient in 
+       ! layer k is taken to be zero. I should re-consider whether   this
+       ! profile reconstruction is the best or not.
+       ! This is similar to the profile reconstruction used in the UWShCu. 
 
-    do i = 1, ncol
-     ! Slopes at endpoints determined by extrapolation
+       ! Slopes at endpoints determined by extrapolation
        slslope(i,pver) = ( sl(i,pver) - sl(i,pver-1) ) / ( pmid(i,pver) - pmid(i,pver-1) )
        qtslope(i,pver) = ( qt(i,pver) - qt(i,pver-1) ) / ( pmid(i,pver) - pmid(i,pver-1) )
        slslope(i,1)    = ( sl(i,2) - sl(i,1) ) / ( pmid(i,2) - pmid(i,1) )
        qtslope(i,1)    = ( qt(i,2) - qt(i,1) ) / ( pmid(i,2) - pmid(i,1) )
-       dsldp_b(i)      = slslope(i,1)
-       dqtdp_b(i)      = qtslope(i,1)
-    end do
+       dsldp_b         = slslope(i,1)
+       dqtdp_b         = qtslope(i,1)
 
-    do k = 2, pver - 1
-       do i = 1, ncol
-          dsldp_a    = dsldp_b(i)
-          dqtdp_a    = dqtdp_b(i)
-          dsldp_b(i) = ( sl(i,k+1) - sl(i,k) ) / ( pmid(i,k+1) - pmid(i,k) )
-          dqtdp_b(i) = ( qt(i,k+1) - qt(i,k) ) / ( pmid(i,k+1) - pmid(i,k) )
-          product    = dsldp_a * dsldp_b(i)
+       !$acc loop seq
+       do k = 2, pver - 1
+          dsldp_a    = dsldp_b
+          dqtdp_a    = dqtdp_b
+          dsldp_b    = ( sl(i,k+1) - sl(i,k) ) / ( pmid(i,k+1) - pmid(i,k) )
+          dqtdp_b    = ( qt(i,k+1) - qt(i,k) ) / ( pmid(i,k+1) - pmid(i,k) )
+          product    = dsldp_a * dsldp_b
           if( product .le. 0._kind_phys ) then
               slslope(i,k) = 0._kind_phys
           else if( product .gt. 0._kind_phys .and. dsldp_a .lt. 0._kind_phys ) then
-              slslope(i,k) = max( dsldp_a, dsldp_b(i) )
+              slslope(i,k) = max( dsldp_a, dsldp_b )
           else if( product .gt. 0._kind_phys .and. dsldp_a .gt. 0._kind_phys ) then
-              slslope(i,k) = min( dsldp_a, dsldp_b(i) )
+              slslope(i,k) = min( dsldp_a, dsldp_b )
           end if
-          product = dqtdp_a*dqtdp_b(i)
+          product = dqtdp_a*dqtdp_b
           if( product .le. 0._kind_phys ) then
               qtslope(i,k) = 0._kind_phys
           else if( product .gt. 0._kind_phys .and. dqtdp_a .lt. 0._kind_phys ) then
-              qtslope(i,k) = max( dqtdp_a, dqtdp_b(i) )
+              qtslope(i,k) = max( dqtdp_a, dqtdp_b )
           else if( product .gt. 0._kind_phys .and. dqtdp_a .gt. 0._kind_phys ) then
-              qtslope(i,k) = min( dqtdp_a, dqtdp_b(i) )
+              qtslope(i,k) = min( dqtdp_a, dqtdp_b )
           end if
-       end do ! i
-    end do ! k
+       end do ! k
 
-    !  Compute saturation fraction at the interfacial layers for use in buoyancy
-    !  flux computation.
+       !  Compute saturation fraction at the interfacial layers for use in buoyancy
+       !  flux computation.
 
-    call sfdiag( ncol   , pver    , qt      , ql      , sl      , &
-                 pi     , pmid    , zi      , cld     , sfi     , sfuh    , &
-                 sflh   , slslope , qtslope )
+       call sfdiag_column( i      , pver    , qt      , ql      , sl      , &
+                           pi     , pmid    , zi      , cld     , sfi     , sfuh    , &
+                           sflh   , slslope , qtslope )
 
-    ! Calculate buoyancy coefficients at all interfaces (1:pver+1) and (n2,s2,ri) 
-    ! at all interfaces except surface. Note 'nbot_turb = pver', 'ntop_turb = 1'.
-    ! With the previous definition of buoyancy coefficients at the surface, the 
-    ! resulting buoyancy coefficients at the top and surface interfaces becomes 
-    ! identical to the buoyancy coefficients at the top and bottom layers. Note 
-    ! that even though the dimension of (s2,n2,ri) is 'pver',  they are defined
-    ! at interfaces ( not at the layer mid-points ) except the surface. 
+       ! Calculate buoyancy coefficients at all interfaces (1:pver+1) and (n2,s2,ri) 
+       ! at all interfaces except surface. Note 'nbot_turb = pver', 'ntop_turb = 1'.
+       ! With the previous definition of buoyancy coefficients at the surface, the 
+       ! resulting buoyancy coefficients at the top and surface interfaces becomes 
+       ! identical to the buoyancy coefficients at the top and bottom layers. Note 
+       ! that even though the dimension of (s2,n2,ri) is 'pver',  they are defined
+       ! at interfaces ( not at the layer mid-points ) except the surface. 
 
-    do k = nbot_turb, ntop_turb + 1, -1
-       km1 = k - 1
-       do i = 1, ncol
+       !$acc loop seq
+       do k = nbot_turb, ntop_turb + 1, -1
+          km1 = k - 1
           rdz      = 1._kind_phys / ( z(i,km1) - z(i,k) )
           dsldz    = ( sl(i,km1) - sl(i,k) ) * rdz
           dqtdz    = ( qt(i,km1) - qt(i,k) ) * rdz 
-          chu(i,k) = ( chu(i,km1) + chu(i,k) ) * 0.5_kind_phys
-          chs(i,k) = ( chs(i,km1) + chs(i,k) ) * 0.5_kind_phys
-          cmu(i,k) = ( cmu(i,km1) + cmu(i,k) ) * 0.5_kind_phys
-          cms(i,k) = ( cms(i,km1) + cms(i,k) ) * 0.5_kind_phys
-          ch       = chu(i,k) * ( 1._kind_phys - sfi(i,k) ) + chs(i,k) * sfi(i,k)
-          cm       = cmu(i,k) * ( 1._kind_phys - sfi(i,k) ) + cms(i,k) * sfi(i,k)
-          n2(i,k)  = ch * dsldz +  cm * dqtdz
-          s2(i,k)  = ( ( u(i,km1) - u(i,k) )**2 + ( v(i,km1) - v(i,k) )**2) * rdz**2
-          s2(i,k)  = max( ntzero, s2(i,k) )
-          ri(i,k)  = n2(i,k) / s2(i,k)
+          ! Local scalars, each array element stored once: nvfortran -O device
+          ! code dropped the first s2(i,k) store before s2(i,k) = max(.., s2(i,k)).
+          chu_k    = ( chu(i,km1) + chu(i,k) ) * 0.5_kind_phys
+          chs_k    = ( chs(i,km1) + chs(i,k) ) * 0.5_kind_phys
+          cmu_k    = ( cmu(i,km1) + cmu(i,k) ) * 0.5_kind_phys
+          cms_k    = ( cms(i,km1) + cms(i,k) ) * 0.5_kind_phys
+          chu(i,k) = chu_k
+          chs(i,k) = chs_k
+          cmu(i,k) = cmu_k
+          cms(i,k) = cms_k
+          ch       = chu_k * ( 1._kind_phys - sfi(i,k) ) + chs_k * sfi(i,k)
+          cm       = cmu_k * ( 1._kind_phys - sfi(i,k) ) + cms_k * sfi(i,k)
+          n2_k     = ch * dsldz +  cm * dqtdz
+          s2_k     = ( ( u(i,km1) - u(i,k) )**2 + ( v(i,km1) - v(i,k) )**2) * rdz**2
+          s2_k     = max( ntzero, s2_k )
+          ri_k     = n2_k / s2_k
+          n2(i,k)  = n2_k
+          s2(i,k)  = s2_k
+          ri(i,k)  = ri_k
        end do
-    end do 
-    do i = 1, ncol
-       n2(i,1) = n2(i,2)
-       s2(i,1) = s2(i,2)
-       ri(i,1) = ri(i,2)
+       ! The last pass of the loop above was k = 2.
+       n2(i,1) = n2_k
+       s2(i,1) = s2_k
+       ri(i,1) = ri_k
     end do
 
-  return
+    !$acc end data
 
   end subroutine trbintd
 
@@ -909,6 +937,12 @@ contains
 
     character(128) :: temp_string
 
+    ! Per-column error and warning codes from the column kernel, reported on
+    ! the host after it (errstring, warnstring).
+    integer :: colerr(ncol)                           ! 0, or 1-2: zisocl error, 3: SRCL error, 4: det < 0
+    integer :: colwarn(ncol)                          ! 1: a CL with zero TKE
+    integer :: ierr
+
     !-----------------------!
     ! Start of Main Program !
     !-----------------------!
@@ -916,31 +950,6 @@ contains
     warnstring = ""
     errstring = ""
     
-    ! Option: Turn-off LW radiative-turbulence interaction in PBL scheme
-    !         by setting qrlw = 0.  Logical parameter 'set_qrlzero'  was
-    !         defined in the first part of 'eddy_diff.F90' module. 
-
-    if( set_qrlzero ) then
-        qrlw(:,:) = 0._kind_phys
-    else
-        qrlw(:ncol,:pver) = qrlin(:ncol,:pver)
-    endif
-
-    ! Define effective stratus fraction using the grid-mean ql.
-    ! Modification : The contribution of ice should be carefully considered.
-    !                This should be done in combination with the 'qrlw' and
-    !                overlapping assumption of liquid and ice stratus. 
-
-    do k = 1, pver
-       do i = 1, ncol
-          if( choice_evhc .eq. 'ramp' .or. choice_radf .eq. 'ramp' ) then 
-              cldeff(i,k) = cld(i,k) * min( ql(i,k) / qmin, 1._kind_phys )
-          else
-              cldeff(i,k) = cld(i,k)
-          endif
-       end do
-    end do
-
     ! For an extended stability function in the stable regime, re-define
     ! alph4exe and ghmin. This is for future work.
 
@@ -955,129 +964,185 @@ contains
        return
     endif
 
-    !
-    ! Initialization of Diagnostic Output
-    !
+    ! ----------------------------------- !
+    ! Perform calculation for each column !
+    ! ----------------------------------- !
+    ! One GPU thread per column. The initialization below was done for all
+    ! columns before the column loop; it only reads and writes column i, so
+    ! it is done per column. Errors and warnings are recorded per column
+    ! (colerr, colwarn: an error ends the work on its column) and reported
+    ! after the loop. The data clauses copy only what is not already on the
+    ! device.
 
-    do i = 1, ncol
-       wet_CL(i,:ncvmax)        = 0._kind_phys
-       web_CL(i,:ncvmax)        = 0._kind_phys
-       jtbu_CL(i,:ncvmax)       = 0._kind_phys
-       jbbu_CL(i,:ncvmax)       = 0._kind_phys
-       evhc_CL(i,:ncvmax)       = 0._kind_phys
-       jt2slv_CL(i,:ncvmax)     = 0._kind_phys
-       n2ht_CL(i,:ncvmax)       = 0._kind_phys
-       n2hb_CL(i,:ncvmax)       = 0._kind_phys
-       lwp_CL(i,:ncvmax)        = 0._kind_phys
-       opt_depth_CL(i,:ncvmax)  = 0._kind_phys
-       radinvfrac_CL(i,:ncvmax) = 0._kind_phys
-       radf_CL(i,:ncvmax)       = 0._kind_phys
-       wstar_CL(i,:ncvmax)      = 0._kind_phys
-       wstar3fact_CL(i,:ncvmax) = 0._kind_phys
-       ricl(i,:ncvmax)          = 0._kind_phys
-       ghcl(i,:ncvmax)          = 0._kind_phys
-       shcl(i,:ncvmax)          = 0._kind_phys
-       smcl(i,:ncvmax)          = 0._kind_phys
-       ebrk(i,:ncvmax)          = 0._kind_phys
-       wbrk(i,:ncvmax)          = 0._kind_phys
-       lbrk(i,:ncvmax)          = 0._kind_phys
-       gh_a(i,:pver+1)          = 0._kind_phys
-       sh_a(i,:pver+1)          = 0._kind_phys
-       sm_a(i,:pver+1)          = 0._kind_phys
-       ri_a(i,:pver+1)          = 0._kind_phys
-       ipbl(i)                  = 0
-       wsed_CL(i,:ncvmax)       = 0._kind_phys
-    end do  
+    !$acc data copyin(u, v, sl, slv, qt, ql, pi, z, zi, chu, chs, cmu, cms, sfuh, sflh, &
+    !$acc             n2, s2, ri, qflx, shflx, slslope, qtslope, qrlin, wsedl, ustar, rrho, &
+    !$acc             kvf, minpblh, kvh_in, kvm_in, cld) &
+    !$acc      copyout(kvh, kvm, pblh, pblhp, tpert, qpert, wpert, tkes, tke, bprod, sprod, &
+    !$acc              turbtype, ipbl, wsed_CL) &
+    !$acc      copy(kbase_o, ktop_o, ncvfin_o, kbase_mg, ktop_mg, ncvfin_mg, kbase_f, ktop_f, &
+    !$acc           ncvfin_f, wet_CL, web_CL, jtbu_CL, jbbu_CL, evhc_CL, jt2slv_CL, n2ht_CL, &
+    !$acc           n2hb_CL, lwp_CL, opt_depth_CL, radinvfrac_CL, radf_CL, wstar_CL, &
+    !$acc           wstar3fact_CL, ebrk, wbrk, lbrk, ricl, ghcl, shcl, smcl, gh_a, sh_a, sm_a, &
+    !$acc           ri_a, leng, wcap) &
+    !$acc      create(belongcv, belongst, ncvfin, kbase, ktop, ktopbl, bflxs, qrlw, cldeff, &
+    !$acc             colerr, colwarn)
 
-    ! kvh and kvm are stored over timesteps in 'vertical_diffusion.F90' and 
-    ! passed in as kvh_in and kvm_in.  However,  at the first timestep they
-    ! need to be computed and these are done just before calling 'caleddy'.   
-    ! kvm and kvh are also stored over iterative time step in the first part
-    ! of 'eddy_diff.F90'
+    !$acc parallel loop gang vector default(present) &
+    !$acc   private(in_CL, extend, extend_up, extend_dn, k, ks, ncvf, ncv, ncvnew, ncvsurf, kb, &
+    !$acc           kt, ktblw, rcap, jtzm, jtsl, jtqt, jtbu, jtu, jtv, jt2slv, radf, jbzm, &
+    !$acc           jbsl, jbqt, jbbu, jbu, jbv, ch, cm, n2ht, n2hb, n2htSRCL, gh, sh, sm, &
+    !$acc           lbulk, dzht, dzhb, rootp, evhc, kentr, lwp, opt_depth, radinvfrac, wet, &
+    !$acc           web, vyt, vyb, vut, vub, fact, trma, trmb, trmc, trmp, trmq, qq, det, gg, &
+    !$acc           dzhb5, dzht5, qleff, tunlramp, leng_imsi, tke_imsi, kvh_imsi, kvm_imsi, &
+    !$acc           sedfact, cet, ceb, wstar, wstar3, wstar3fact, rmin, fmin, rcrit, fcrit, &
+    !$acc           noroot, ierr)
+    column_loop: do i = 1, ncol
 
-    ! Initialize kvh and kvm to kvf
-    kvh(:,:) = kvf(:,:)
-    kvm(:,:) = kvf(:,:)
-    ! Zero diagnostic quantities for the new diffusion step.
-    wcap(:,:) = 0._kind_phys
-    leng(:,:) = 0._kind_phys
-    tke(:,:)  = 0._kind_phys
-    turbtype(:,:) = 0
+       colerr(i)  = 0
+       colwarn(i) = 0
 
+       ! Option: Turn-off LW radiative-turbulence interaction in PBL scheme
+       !         by setting qrlw = 0.  Logical parameter 'set_qrlzero'  was
+       !         defined in the first part of 'eddy_diff.F90' module. 
 
-    ! Initialize 'bprod' [ m2/s3 ] and 'sprod' [ m2/s3 ] at all interfaces.
-    ! Note this initialization is a hybrid initialization since 'n2' [s-2] and 's2' [s-2]
-    ! are calculated from the given current initial profile, while 'kvh_in' [m2/s] and 
-    ! 'kvm_in' [m2/s] are from the previous iteration or previous time step.
-    ! This initially guessed 'bprod' and 'sprod' will be updated at the end of this 
-    ! 'caleddy' subroutine for diagnostic output.
-    ! This computation of 'bprod,sprod' below is necessary for wstar-based entrainment closure.
+       if( set_qrlzero ) then
+           do k = 1, pver
+              qrlw(i,k) = 0._kind_phys
+           end do
+       else
+           do k = 1, pver
+              qrlw(i,k) = qrlin(i,k)
+           end do
+       endif
 
-    do k = 2, pver
-       do i = 1, ncol
+       ! Define effective stratus fraction using the grid-mean ql.
+       ! Modification : The contribution of ice should be carefully considered.
+       !                This should be done in combination with the 'qrlw' and
+       !                overlapping assumption of liquid and ice stratus. 
+
+       do k = 1, pver
+          if( ramp_cldeff ) then 
+              cldeff(i,k) = cld(i,k) * min( ql(i,k) / qmin, 1._kind_phys )
+          else
+              cldeff(i,k) = cld(i,k)
+          endif
+       end do
+
+       !
+       ! Initialization of Diagnostic Output
+       !
+
+       do k = 1, ncvmax
+          wet_CL(i,k)        = 0._kind_phys
+          web_CL(i,k)        = 0._kind_phys
+          jtbu_CL(i,k)       = 0._kind_phys
+          jbbu_CL(i,k)       = 0._kind_phys
+          evhc_CL(i,k)       = 0._kind_phys
+          jt2slv_CL(i,k)     = 0._kind_phys
+          n2ht_CL(i,k)       = 0._kind_phys
+          n2hb_CL(i,k)       = 0._kind_phys
+          lwp_CL(i,k)        = 0._kind_phys
+          opt_depth_CL(i,k)  = 0._kind_phys
+          radinvfrac_CL(i,k) = 0._kind_phys
+          radf_CL(i,k)       = 0._kind_phys
+          wstar_CL(i,k)      = 0._kind_phys
+          wstar3fact_CL(i,k) = 0._kind_phys
+          ricl(i,k)          = 0._kind_phys
+          ghcl(i,k)          = 0._kind_phys
+          shcl(i,k)          = 0._kind_phys
+          smcl(i,k)          = 0._kind_phys
+          ebrk(i,k)          = 0._kind_phys
+          wbrk(i,k)          = 0._kind_phys
+          lbrk(i,k)          = 0._kind_phys
+          wsed_CL(i,k)       = 0._kind_phys
+       end do
+       do k = 1, pver + 1
+          gh_a(i,k)          = 0._kind_phys
+          sh_a(i,k)          = 0._kind_phys
+          sm_a(i,k)          = 0._kind_phys
+          ri_a(i,k)          = 0._kind_phys
+       end do
+       ipbl(i)               = 0
+
+       ! kvh and kvm are stored over timesteps in 'vertical_diffusion.F90' and 
+       ! passed in as kvh_in and kvm_in.  However,  at the first timestep they
+       ! need to be computed and these are done just before calling 'caleddy'.   
+       ! kvm and kvh are also stored over iterative time step in the first part
+       ! of 'eddy_diff.F90'
+
+       ! Initialize kvh and kvm to kvf, and zero diagnostic quantities for the
+       ! new diffusion step.
+       do k = 1, pver + 1
+          kvh(i,k)      = kvf(i,k)
+          kvm(i,k)      = kvf(i,k)
+          wcap(i,k)     = 0._kind_phys
+          leng(i,k)     = 0._kind_phys
+          tke(i,k)      = 0._kind_phys
+          turbtype(i,k) = 0
+       end do
+
+       ! Initialize 'bprod' [ m2/s3 ] and 'sprod' [ m2/s3 ] at all interfaces.
+       ! Note this initialization is a hybrid initialization since 'n2' [s-2] and 's2' [s-2]
+       ! are calculated from the given current initial profile, while 'kvh_in' [m2/s] and 
+       ! 'kvm_in' [m2/s] are from the previous iteration or previous time step.
+       ! This initially guessed 'bprod' and 'sprod' will be updated at the end of this 
+       ! 'caleddy' subroutine for diagnostic output.
+       ! This computation of 'bprod,sprod' below is necessary for wstar-based entrainment closure.
+
+       do k = 2, pver
             bprod(i,k) = -kvh_in(i,k) * n2(i,k)
             sprod(i,k) =  kvm_in(i,k) * s2(i,k)
        end do
-    end do
 
-    ! Set 'bprod' and 'sprod' at top and bottom interface.
-    ! In calculating 'surface' (actually lowest half-layer) buoyancy flux,
-    ! 'chu' at surface is defined to be the same as 'chu' at the mid-point
-    ! of lowest model layer (pver) at the end of 'trbind'. The same is for
-    ! the other buoyancy coefficients.  'sprod(i,pver+1)'  is defined in a
-    ! consistent way as the definition of 'tkes' in the original code.
-    ! ( Important Option ) If I want to isolate surface buoyancy flux from
-    ! the other parts of CL regimes energetically even though bflxs > 0,
-    ! all I should do is to re-define 'bprod(i,pver+1)=0' in the below 'do'
-    ! block. Additionally for merging test of extending SBCL based on 'l2n2'
-    ! in 'zisocl', I should use 'l2n2 = - wint / sh'  for similar treatment
-    ! as previous code. All other parts of the code  are fully consistently
-    ! treated by these change only.
-    ! My future general convection scheme will use bflxs(i).
+       ! Set 'bprod' and 'sprod' at top and bottom interface.
+       ! In calculating 'surface' (actually lowest half-layer) buoyancy flux,
+       ! 'chu' at surface is defined to be the same as 'chu' at the mid-point
+       ! of lowest model layer (pver) at the end of 'trbind'. The same is for
+       ! the other buoyancy coefficients.  'sprod(i,pver+1)'  is defined in a
+       ! consistent way as the definition of 'tkes' in the original code.
+       ! ( Important Option ) If I want to isolate surface buoyancy flux from
+       ! the other parts of CL regimes energetically even though bflxs > 0,
+       ! all I should do is to re-define 'bprod(i,pver+1)=0' in the below 'do'
+       ! block. Additionally for merging test of extending SBCL based on 'l2n2'
+       ! in 'zisocl', I should use 'l2n2 = - wint / sh'  for similar treatment
+       ! as previous code. All other parts of the code  are fully consistently
+       ! treated by these change only.
+       ! My future general convection scheme will use bflxs(i).
 
-    do i = 1, ncol
        bprod(i,1) = 0._kind_phys ! Top interface
        sprod(i,1) = 0._kind_phys ! Top interface
        ch = chu(i,pver+1) * ( 1._kind_phys - sflh(i,pver) ) + chs(i,pver+1) * sflh(i,pver)
        cm = cmu(i,pver+1) * ( 1._kind_phys - sflh(i,pver) ) + cms(i,pver+1) * sflh(i,pver)
        bflxs(i) = ch * shflx(i) * rrho(i) + cm * qflx(i) * rrho(i)
-       if( choice_tkes .eq. 'ibprod' ) then
+       if( tkes_ibprod ) then
            bprod(i,pver+1) = bflxs(i)
        else
            bprod(i,pver+1) = 0._kind_phys
        endif
        sprod(i,pver+1) = (ustar(i)**3)/(vk*z(i,pver))
-    end do
 
-    ! Initially identify CL regimes in 'exacol'
-    !    ktop  : Interface index of the CL top  external interface
-    !    kbase : Interface index of the CL base external interface
-    !    ncvfin: Number of total CLs
-    ! Note that if surface buoyancy flux is positive ( bflxs = bprod(i,pver+1) > 0 ),
-    ! surface interface is identified as an internal interface of CL. However, even
-    ! though bflxs <= 0, if 'pver' interface is a CL internal interface (ri(pver)<0),
-    ! surface interface is identified as an external interface of CL. If bflxs =< 0 
-    ! and ri(pver) >= 0, then surface interface is identified as a stable turbulent
-    ! intereface (STL) as shown at the end of 'caleddy'. Even though a 'minpblh' is
-    ! passed into 'exacol', it is not used in the 'exacol'.
+       ! Initially identify CL regimes in 'exacol'
+       !    ktop  : Interface index of the CL top  external interface
+       !    kbase : Interface index of the CL base external interface
+       !    ncvfin: Number of total CLs
+       ! Note that if surface buoyancy flux is positive ( bflxs = bprod(i,pver+1) > 0 ),
+       ! surface interface is identified as an internal interface of CL. However, even
+       ! though bflxs <= 0, if 'pver' interface is a CL internal interface (ri(pver)<0),
+       ! surface interface is identified as an external interface of CL. If bflxs =< 0 
+       ! and ri(pver) >= 0, then surface interface is identified as a stable turbulent
+       ! intereface (STL) as shown at the end of 'caleddy'. Even though a 'minpblh' is
+       ! passed into 'exacol', it is not used in the 'exacol'.
 
-    call exacol( ncol, pver, ri, bflxs, minpblh, zi, ktop, kbase, ncvfin )
+       call exacol_column( i, ncol, pver, ri, bflxs, ktop, kbase, ncvfin )
 
-    ! Diagnostic output of CL interface indices before performing 'extending-merging'
-    ! of CL regimes in 'zisocl'
-    do i = 1, ncol
-    do k = 1, ncvmax
-       kbase_o(i,k) = real(kbase(i,k),kind_phys)
-       ktop_o(i,k)  = real(ktop(i,k),kind_phys)
-       ncvfin_o(i)  = real(ncvfin(i),kind_phys)
-    end do
-    end do 
+       ! Diagnostic output of CL interface indices before performing 'extending-merging'
+       ! of CL regimes in 'zisocl'
+       do k = 1, ncvmax
+          kbase_o(i,k) = real(kbase(i,k),kind_phys)
+          ktop_o(i,k)  = real(ktop(i,k),kind_phys)
+          ncvfin_o(i)  = real(ncvfin(i),kind_phys)
+       end do
 
-    ! ----------------------------------- !
-    ! Perform calculation for each column !
-    ! ----------------------------------- !
-
-    do i = 1, ncol
 
        ! Define Surface Interfacial Layer TKE, 'tkes'.
        ! In the current code, 'tkes' is used as representing TKE of surface interfacial
@@ -1139,8 +1204,11 @@ contains
                         ricl   , ghcl     , shcl     , smcl    , & 
                         lbrk   , wbrk     , ebrk     ,           & 
                         extend , extend_up, extend_dn, &
-                        errstring)
-           if (trim(errstring) /= "") return
+                        ierr)
+           if (ierr /= 0) then
+               colerr(i) = ierr
+               cycle column_loop
+           end if
            if( kbase(i,1) .eq. pver + 1 ) ncvsurf = 1
        else
            belongcv(i,:) = .false.
@@ -1200,7 +1268,7 @@ contains
        ncv  = 1
        ncvf = ncvfin(i)
 
-       if( choice_SRCL .eq. 'remove' ) goto 222 
+       if( srcl_remove ) goto 222 
 
        do k = nbot_turb, ntop_turb + 1, -1 ! 'k = pver, 2, -1' is a layer index.
 
@@ -1214,7 +1282,7 @@ contains
               ! is even true for external entrainment interfaces, below constraint is
               ! fully sufficient.
  
-              if( choice_SRCL .eq. 'nonamb' .and. belongcv(i,k+1) ) then
+              if( srcl_nonamb .and. belongcv(i,k+1) ) then
                   go to 220 
               endif
 
@@ -1290,19 +1358,9 @@ contains
                              lbrk(i,ncvnew) = z(i,pver)
                              wbrk(i,ncvnew) = tkes(i) / b1    
         
-                             write(temp_string,*) 'Major mistake in SRCL: bflxs > 0 for surface-based SRCL'
-                             warnstring = trim(warnstring)//temp_string
-                             write(temp_string,*) 'bflxs = ', bflxs(i), &
-                                  'ncvfin_o = ', ncvfin_o(i), &
-                                  'ncvfin_mg = ', ncvfin_mg(i)
-                             warnstring = trim(warnstring)//temp_string
-                             do ks = 1, ncvmax
-                                write(temp_string,*) 'ncv =', ks, ' ', kbase_o(i,ks), &
-                                     ktop_o(i,ks), kbase_mg(i,ks), ktop_mg(i,ks)
-                                warnstring = trim(warnstring)//temp_string
-                             end do
-                             errstring = 'CALEDDY: Major mistake in SRCL: bflxs > 0 for surface-based SRCL'
-                             return
+                             ! 'CALEDDY: Major mistake in SRCL: bflxs > 0 for surface-based SRCL'
+                             colerr(i) = 3
+                             cycle column_loop
                          else                              ! Don't incorporate surface interfacial TKE into CL interior energy
 
                              ebrk(i,ncvnew) = 0._kind_phys
@@ -1382,9 +1440,9 @@ contains
        ! --------------------------------------------------------------------- !
        ! Compute radf for each CL in column by calling subroutine compute_radf !
        ! --------------------------------------------------------------------- !
-       call compute_radf( choice_radf, i, ncol, pver, ncvmax,  ncvfin, ktop, qmin,         &
-                          ql, pi, qrlw, g, cldeff, zi, chs, lwp_CL(i,:), opt_depth_CL(i,:), &
-                          radinvfrac_CL(i,:), radf_CL(i,:) )
+       call compute_radf( i, ncol, pver, ncvmax,  ncvfin, ktop, qmin,         &
+                          ql, pi, qrlw, g, cldeff, zi, chs, lwp_CL, opt_depth_CL, &
+                          radinvfrac_CL, radf_CL )
 
        ! ---------------------------------------- !
        ! Perform do loop for individual CL regime !
@@ -1432,20 +1490,20 @@ contains
           ! interfaces will be re-calculated at the end of this 'do ncv' loop. 
 
           do k = min(kb,pver), kt, -1 
-             if( choice_tunl .eq. 'rampcl' ) then
+             if( tunl_rampcl ) then
                ! In order to treat the case of 'ricl(i,ncv) >> 0' of surface-based SRCL
                ! with 'bflxs(i) < 0._kind_phys', I changed ricl(i,ncv) -> min(0._kind_phys,ricl(i,ncv))
                ! in the below exponential. This is necessary to prevent the model crash
                ! by too large values (e.g., 700) of ricl(i,ncv)   
                  tunlramp = ctunl*tunl*(1._kind_phys-(1._kind_phys-1._kind_phys/ctunl)*exp(min(0._kind_phys,ricl(i,ncv))))
                  tunlramp = min(max(tunlramp,tunl),ctunl*tunl)
-             elseif( choice_tunl .eq. 'rampsl' ) then
+             elseif( tunl_rampsl ) then
                  tunlramp = ctunl*tunl
                ! tunlramp = 0.765_kind_phys
              else
                  tunlramp = tunl
              endif
-             if( choice_leng .eq. 'origin' ) then
+             if( leng_origin ) then
                  leng(i,k) = ( (vk*zi(i,k))**(-cleng) + (tunlramp*lbulk)**(-cleng) )**(-1._kind_phys/cleng)
                ! leng(i,k) = vk*zi(i,k) / (1._kind_phys+vk*zi(i,k)/(tunlramp*lbulk))
              else
@@ -1517,7 +1575,7 @@ contains
         ! Modification : I should check whether below 'jbumin' produces reasonable limiting value.   
         !                In addition, our current formulation does not consider ice contribution. 
 
-          if( choice_evhc .eq. 'orig' ) then
+          if( evhc_orig ) then
 
               if( ql(i,kt) .gt. qmin .and. ql(i,kt-1) .lt. qmin ) then 
                   jt2slv = slv(i,max(kt-2,1)) - slv(i,kt)
@@ -1526,14 +1584,14 @@ contains
                   evhc   = min( evhc, evhcmax )
               end if
 
-          elseif( choice_evhc .eq. 'ramp' ) then
+          elseif( evhc_ramp ) then
 
               jt2slv = slv(i,max(kt-2,1)) - slv(i,kt)
               jt2slv = max( jt2slv, jbumin*slv(i,kt-1)/g )
               evhc   = 1._kind_phys + max(cldeff(i,kt)-cldeff(i,kt-1),0._kind_phys) * a2l * a3l * latvap * ql(i,kt) / jt2slv
               evhc   = min( evhc, evhcmax )
 
-          elseif( choice_evhc .eq. 'maxi' ) then
+          elseif( evhc_maxi ) then
 
               qleff  = max( ql(i,kt-1), ql(i,kt) ) 
               jt2slv = slv(i,max(kt-2,1)) - slv(i,kt)
@@ -1590,19 +1648,19 @@ contains
             ! wsed    = 7.8e5_kind_phys*(ql(i,kt)/ncliq(i,kt))**(2._kind_phys/3._kind_phys)
               sedfact = exp(-ased*wsedl(i,kt)/(wstar3**(1._kind_phys/3._kind_phys)+1.e-6_kind_phys))
               wsed_CL(i,ncv) = wsedl(i,kt)
-              if( choice_evhc .eq. 'orig' ) then
+              if( evhc_orig ) then
                   if (ql(i,kt).gt.qmin .and. ql(i,kt-1).lt.qmin) then
                       jt2slv = slv(i,max(kt-2,1)) - slv(i,kt)
                       jt2slv = max(jt2slv, jbumin*slv(i,kt-1)/g)
                       evhc = 1._kind_phys+sedfact*a2l*a3l*latvap*ql(i,kt) / jt2slv
                       evhc = min(evhc,evhcmax)
                   end if
-              elseif( choice_evhc .eq. 'ramp' ) then
+              elseif( evhc_ramp ) then
                   jt2slv = slv(i,max(kt-2,1)) - slv(i,kt)
                   jt2slv = max(jt2slv, jbumin*slv(i,kt-1)/g)
                   evhc = 1._kind_phys+max(cldeff(i,kt)-cldeff(i,kt-1),0._kind_phys)*sedfact*a2l*a3l*latvap*ql(i,kt) / jt2slv
                   evhc = min(evhc,evhcmax)
-              elseif( choice_evhc .eq. 'maxi' ) then
+              elseif( evhc_maxi ) then
                   qleff  = max(ql(i,kt-1),ql(i,kt))
                   jt2slv = slv(i,max(kt-2,1)) - slv(i,kt)
                   jt2slv = max(jt2slv, jbumin*slv(i,kt-1)/g)
@@ -1702,7 +1760,9 @@ contains
               ! a solution with r < ccrit*wstar ( Why ? ) where we take ccrit = 0.5. 
 
               trma = 1._kind_phys
-              trmp = ebrk(i,ncv) * ( lbrk(i,ncv) / lbulk ) / 3._kind_phys + ntzero
+              ! Written as nvfortran -O compiles it for the host (it rewrites
+              ! ebrk*(lbrk/lbulk)/3 so); the device keeps the source order.
+              trmp = ( ebrk(i,ncv) * lbrk(i,ncv) ) / ( lbulk * 3._kind_phys ) + ntzero
               trmq = 0.5_kind_phys * b1 * ( leng(i,kt)  / lbulk ) * ( radf * dzht + a1i * fact * wstar3 )
 
               ! Check if there is an acceptable root with r > rcrit = ccrit*wstar. 
@@ -1758,7 +1818,8 @@ contains
              
               trma = 1._kind_phys - b1 * a1l * fact
               trma = max( trma, 0.5_kind_phys )  ! Prevents runaway entrainment instability
-              trmp = ebrk(i,ncv) * ( lbrk(i,ncv) / lbulk ) / ( 3._kind_phys * trma )
+              ! Host -O form of ebrk*(lbrk/lbulk)/(3*trma), as above.
+              trmp = ( ebrk(i,ncv) * lbrk(i,ncv) ) / ( lbulk * 3._kind_phys * trma )
               trmq = 0.5_kind_phys * b1 * ( leng(i,kt)  / lbulk ) * radf * dzht / trma
 
               qq = trmq**2 - trmp**3
@@ -1794,8 +1855,8 @@ contains
           ! zero. 
 
           if( ebrk(i,ncv) .le. 0._kind_phys ) then
-              write(temp_string,*) 'CALEDDY: Warning, CL with zero TKE, i, kt, kb ', i, kt, kb
-              warnstring = trim(warnstring)//temp_string
+              ! 'CALEDDY: Warning, CL with zero TKE'
+              colwarn(i) = 1
               belongcv(i,kt) = .false.
               belongcv(i,kb) = .false. 
           end if
@@ -1975,15 +2036,15 @@ contains
               lbulk = z(i,kt-1) - z(i,kb)
               lbulk = min( lbulk, lbulk_max )
               do ks = kt, kb
-                 if( choice_tunl .eq. 'rampcl' ) then
+                 if( tunl_rampcl ) then
                      tunlramp = tunl
-                 elseif( choice_tunl .eq. 'rampsl' ) then
+                 elseif( tunl_rampsl ) then
                     tunlramp = max( 1.e-3_kind_phys, ctunl * tunl * exp(-log(ctunl)*ri(i,ks)/ricrit) )
                   ! tunlramp = 0.065_kind_phys + 0.7_kind_phys * exp(-20._kind_phys*ri(i,ks))
                  else
                     tunlramp = tunl
                  endif
-                 if( choice_leng .eq. 'origin' ) then
+                 if( leng_origin ) then
                      leng(i,ks) = ( (vk*zi(i,ks))**(-cleng) + (tunlramp*lbulk)**(-cleng) )**(-1._kind_phys/cleng)
                    ! leng(i,ks) = vk*zi(i,ks) / (1._kind_phys+vk*zi(i,ks)/(tunlramp*lbulk))
                  else
@@ -2028,15 +2089,15 @@ contains
            ! layer contribution to lbulk.
 
            do ks = kt, pver
-              if( choice_tunl .eq. 'rampcl' ) then
+              if( tunl_rampcl ) then
                   tunlramp = tunl
-              elseif( choice_tunl .eq. 'rampsl' ) then
+              elseif( tunl_rampsl ) then
                   tunlramp = max(1.e-3_kind_phys,ctunl*tunl*exp(-log(ctunl)*ri(i,ks)/ricrit))
                 ! tunlramp = 0.065_kind_phys + 0.7_kind_phys * exp(-20._kind_phys*ri(i,ks))
               else
                   tunlramp = tunl
               endif
-              if( choice_leng .eq. 'origin' ) then
+              if( leng_origin ) then
                   leng(i,ks) = ( (vk*zi(i,ks))**(-cleng) + (tunlramp*lbulk)**(-cleng) )**(-1._kind_phys/cleng)
                 ! leng(i,ks) = vk*zi(i,ks) / (1._kind_phys+vk*zi(i,ks)/(tunlramp*lbulk))
               else
@@ -2074,8 +2135,8 @@ contains
               det = max(trmb*trmb-4._kind_phys*trma*trmc,0._kind_phys)
               ! Sanity Check
               if( det .lt. 0._kind_phys ) then
-                 errstring = 'The det < 0. for the STL in UW eddy_diff'
-                 return
+                 colerr(i) = 4
+                 cycle column_loop
               end if                  
               gh = (-trmb + sqrt(det))/(2._kind_phys*trma)
             ! gh = min(max(gh,-0.28_kind_phys),0.0233_kind_phys)
@@ -2131,15 +2192,15 @@ contains
              lbulk = z(i,k-1) - z(i,k)
              lbulk = min( lbulk, lbulk_max )
 
-             if( choice_tunl .eq. 'rampcl' ) then
+             if( tunl_rampcl ) then
                  tunlramp = tunl
-             elseif( choice_tunl .eq. 'rampsl' ) then
+             elseif( tunl_rampsl ) then
                  tunlramp = max(1.e-3_kind_phys,ctunl*tunl*exp(-log(ctunl)*ri(i,k)/ricrit))
                ! tunlramp = 0.065_kind_phys + 0.7_kind_phys*exp(-20._kind_phys*ri(i,k))
              else
                  tunlramp = tunl
              endif
-             if( choice_leng .eq. 'origin' ) then
+             if( leng_origin ) then
                  leng_imsi = ( (vk*zi(i,k))**(-cleng) + (tunlramp*lbulk)**(-cleng) )**(-1._kind_phys/cleng)
                ! leng_imsi = vk*zi(i,k) / (1._kind_phys+vk*zi(i,k)/(tunlramp*lbulk))
              else
@@ -2260,7 +2321,34 @@ contains
 
        end do
 
-    end do   ! End of column index loop, i 
+    end do column_loop  ! End of column index loop, i 
+
+    ! Warnings and errors found in the columns (first error in column order).
+    !$acc update self(colerr, colwarn)
+
+    !$acc end data
+
+    do i = 1, ncol
+       if (colwarn(i) /= 0) then
+           write(temp_string,*) 'CALEDDY: Warning, CL with zero TKE, i = ', i
+           warnstring = trim(warnstring)//temp_string
+       end if
+    end do
+    do i = 1, ncol
+       if (colerr(i) /= 0) then
+           select case (colerr(i))
+           case (1)
+               errstring = 'zisocl: Error: Tried to extend CL to the model top'
+           case (2)
+               errstring = 'Major mistake zisocl: the CL based at surface is not indexed 1'
+           case (3)
+               errstring = 'CALEDDY: Major mistake in SRCL: bflxs > 0 for surface-based SRCL'
+           case default
+               errstring = 'The det < 0. for the STL in UW eddy_diff'
+           end select
+           exit
+       end if
+    end do
 
     end subroutine caleddy
 
@@ -2268,56 +2356,60 @@ contains
     !                                                                               !
     !============================================================================== !
 
-    subroutine exacol( ncol, pver, ri, bflxs, minpblh, zi, ktop, kbase, ncvfin )
+    subroutine exacol_column( icol, ncol, pver, ri, bflxs, ktop, kbase, ncvfin )
 
     ! ---------------------------------------------------------------------------- !
     ! Object : Find unstable CL regimes and determine the indices                  !
     !          kbase, ktop which delimit these unstable layers :                   !
     !          ri(kbase) > 0 and ri(ktop) > 0, but ri(k) < 0 for ktop < k < kbase. ! 
+    !          For column icol (the former all-column exacol, per column; its     !
+    !          unused minpblh and zi arguments are gone).                          !
+    !          GPU: explicit-shape dummies (as zisocl) and a counted level loop  !
+    !          instead of the nested 'do while' loops, which nvfortran -O device  !
+    !          code got wrong (CL tops run to the model top). Same CLs found.     !
     ! Author : Chris  Bretherton 08/2000,                                          !
     !          Sungsu Park       08/2006, 11/2008                                  !
     !----------------------------------------------------------------------------- !
+    !$acc routine seq
 
     ! --------------- !
     ! Input variables !
     ! --------------- !
 
+    integer,  intent(in) :: icol                  ! Column index
     integer,  intent(in) :: ncol                  ! Number of atmospheric columns
-    integer,  intent(in) :: pver                   ! Number of atmospheric vertical layers
+    integer,  intent(in) :: pver                  ! Number of atmospheric vertical layers
 
-    real(kind_phys), intent(in) :: ri(ncol,pver)         ! Moist gradient Richardson no.
-    real(kind_phys), intent(in) :: bflxs(ncol)           ! Buoyancy flux at surface
-    real(kind_phys), intent(in) :: minpblh(ncol)         ! Minimum PBL height based on surface stress
-    real(kind_phys), intent(in) :: zi(ncol,pver+1)       ! Interface heights
+    real(kind_phys), intent(in) :: ri(ncol,pver)  ! Moist gradient Richardson no.
+    real(kind_phys), intent(in) :: bflxs(ncol)    ! Buoyancy flux at surface
 
     ! ---------------- !
     ! Output variables !      
     ! ---------------- !
 
-    integer, intent(out) :: kbase(ncol,ncvmax)    ! External interface index of CL base
-    integer, intent(out) :: ktop(ncol,ncvmax)     ! External interface index of CL top
-    integer, intent(out) :: ncvfin(ncol)          ! Total number of CLs
+    integer, intent(inout) :: kbase(ncol,ncvmax)  ! External interface index of CL base
+    integer, intent(inout) :: ktop(ncol,ncvmax)   ! External interface index of CL top
+    integer, intent(inout) :: ncvfin(ncol)        ! Total number of CLs
 
     ! --------------- !
     ! Local variables !
     ! --------------- !
 
-    integer              :: i
     integer              :: k
     integer              :: ncv
     real(kind_phys)             :: rimaxentr
-    real(kind_phys)             :: riex(pver+1)           ! Column Ri profile extended to surface
+    real(kind_phys)             :: riexsfc          ! Ri profile extended to surface: value at pver+1
+    real(kind_phys)             :: riexk            ! Ri profile extended to surface at level k
+    logical                     :: in_cl            ! Interface k+1 is an unstable interface of CL ncv
 
     ! ----------------------- !
     ! Main Computation Begins !
     ! ----------------------- !
 
-    do i = 1, ncol
-       ncvfin(i) = 0
-       do ncv = 1, ncvmax
-          ktop(i,ncv)  = 0
-          kbase(i,ncv) = 0
-       end do
+    ncvfin(icol) = 0
+    do ncv = 1, ncvmax
+       ktop(icol,ncv)  = 0
+       kbase(icol,ncv) = 0
     end do
 
     ! ------------------------------------------------------ !
@@ -2325,61 +2417,49 @@ contains
     ! ------------------------------------------------------ !
     
     rimaxentr = 0._kind_phys
-    
-    do i = 1, ncol
 
-       riex(2:pver) = ri(i,2:pver)
+    ! The column Ri profile extended to the surface is ri(icol,2:pver) and,
+    ! below allows consistent treatment of surface and other interfaces.
+    ! Simply, if surface buoyancy flux is positive, Ri of surface is set to be negative.
 
-       ! Below allows consistent treatment of surface and other interfaces.
-       ! Simply, if surface buoyancy flux is positive, Ri of surface is set to be negative.
+    riexsfc = rimaxentr - bflxs(icol) 
 
-       riex(pver+1) = rimaxentr - bflxs(i) 
+    ! Work upward from the surface interface. A CL starts at the first unstable
+    ! interface (riexk < rimaxentr); 'kbase' is the interface just below it. The CL
+    ! ends at the first stable interface above, its 'ktop'; a CL still open at
+    ! interface ntop_turb + 2 gets ktop = ntop_turb + 1 whatever Ri is there.
 
-       ncv = 0
-       k   = pver + 1 ! Work upward from surface interface
+    ncv   = 0
+    in_cl = .false.
 
-       do while ( k .gt. ntop_turb + 1 )
+    do k = pver + 1, ntop_turb + 2, -1
 
-        ! Below means that if 'bflxs > 0' (do not contain '=' sign), surface
-        ! interface is energetically interior surface. 
-       
-          if( riex(k) .lt. rimaxentr ) then 
+       if( k .eq. pver + 1 ) then
+           riexk = riexsfc
+       else
+           riexk = ri(icol,k)
+       end if
 
-              ! Identify a new CL
+       if( riexk .lt. rimaxentr ) then
+           if( .not. in_cl ) then
+               ! Identify a new CL
+               ncv             = ncv + 1
+               kbase(icol,ncv) = min(k+1,pver+1)
+               in_cl           = .true.
+           end if
+       else if( in_cl ) then
+           ! ktop is the first interface above upper-most unstable interface
+           ktop(icol,ncv) = k
+           in_cl          = .false.
+       end if
 
-              ncv = ncv + 1
+    end do ! End of CL regime finding for the column
 
-              ! First define 'kbase' as the first interface below the lower-most unstable interface
-              ! Thus, Richardson number at 'kbase' is positive.
+    if( in_cl ) ktop(icol,ncv) = ntop_turb + 1
 
-              kbase(i,ncv) = min(k+1,pver+1)
+    ncvfin(icol) = ncv    
 
-              ! Decrement k until top unstable level
-
-              do while( riex(k) .lt. rimaxentr .and. k .gt. ntop_turb + 1 )
-                 k = k - 1
-              end do
-
-              ! ktop is the first interface above upper-most unstable interface
-              ! Thus, Richardson number at 'ktop' is positive. 
-
-              ktop(i,ncv) = k
-             
-          else
-
-              ! Search upward for a CL.
-
-              k = k - 1
-
-          end if
-
-       end do ! End of CL regime finding for each atmospheric column
-
-       ncvfin(i) = ncv    
-
-    end do  ! End of atmospheric column do loop
-
-    end subroutine exacol
+    end subroutine exacol_column
 
     !============================================================================== !
     !                                                                               !
@@ -2391,7 +2471,7 @@ contains
                        ncvfin , kbase , ktop ,  belongcv,                      & 
                        ricl   , ghcl  , shcl ,  smcl    ,                      &
                        lbrk   , wbrk  , ebrk ,  extend  , extend_up, extend_dn,&
-                       errstring)
+                       ierr)
 
     !------------------------------------------------------------------------ !
     ! Object : This 'zisocl' vertically extends original CLs identified from  !
@@ -2411,6 +2491,7 @@ contains
     ! Input variables !
     ! --------------- !
 
+    !$acc routine seq
     integer,  intent(in)   :: long                   ! Longitude of the column
     integer,  intent(in)   :: ncol                   ! Number of atmospheric columns
     integer,  intent(in)   :: pver                   ! Number of atmospheric vertical layers
@@ -2444,7 +2525,8 @@ contains
     real(kind_phys), intent(out) :: wbrk(ncol,ncvmax)       ! Mean normalized TKE of internal CL  [ m2/s2 ]
     real(kind_phys), intent(out) :: ebrk(ncol,ncvmax)       ! Mean TKE of internal CL ( b1*wbrk, [m2/s2] )
 
-    character(len=*), intent(out) :: errstring
+    integer,  intent(out) :: ierr                  ! 0, or 1: CL extended to the model top,
+                                                   ! 2: the CL based at surface is not indexed 1
     ! ------------------ !
     ! Internal variables !
     ! ------------------ !
@@ -2496,6 +2578,8 @@ contains
     real(kind_phys)              :: l2rat                    ! Square of ratio of actual to initial CL (not used)
     real(kind_phys)              :: gg                       ! Intermediate variable used for calculating stability functions of SBCL
     real(kind_phys)              :: tunlramp                 ! Ramping tunl
+
+    ierr = 0
 
     ! ----------------------- !
     ! Main Computation Begins !
@@ -2623,16 +2707,16 @@ contains
        if( kt .lt. kb - 1 ) then ! The case of non-SBCL.
                               
            do k = kb - 1, kt + 1, -1       
-              if( choice_tunl .eq. 'rampcl' ) then
+              if( tunl_rampcl ) then
                 ! Modification : I simply used the average tunlramp between the two limits.
                   tunlramp = 0.5_kind_phys*(1._kind_phys+ctunl)*tunl
-              elseif( choice_tunl .eq. 'rampsl' ) then
+              elseif( tunl_rampsl ) then
                   tunlramp = ctunl*tunl
                 ! tunlramp = 0.765_kind_phys
               else
                   tunlramp = tunl
               endif
-              if( choice_leng .eq. 'origin' ) then
+              if( leng_origin ) then
                   lz = ( (vk*zi(i,k))**(-cleng) + (tunlramp*lbulk)**(-cleng) )**(-1._kind_phys/cleng)
                 ! lz = vk*zi(i,k) / (1._kind_phys+vk*zi(i,k)/(tunlramp*lbulk))
               else
@@ -2690,7 +2774,7 @@ contains
            ! must be commented out. Note at this stage, correct non-zero value of
            ! 'sh' has been already computed.      
 
-           if( choice_tkes .eq. 'ebprod' ) then
+           if( tkes_ebprod ) then
                l2n2 = - wint / sh 
            endif
            
@@ -2734,15 +2818,15 @@ contains
 
        ! Calculate contribution of potentially incorporable CL top interface
 
-       if( choice_tunl .eq. 'rampcl' ) then
+       if( tunl_rampcl ) then
            tunlramp = 0.5_kind_phys*(1._kind_phys+ctunl)*tunl
-       elseif( choice_tunl .eq. 'rampsl' ) then
+       elseif( tunl_rampsl ) then
            tunlramp = ctunl*tunl
          ! tunlramp = 0.765_kind_phys
        else
            tunlramp = tunl
        endif
-       if( choice_leng .eq. 'origin' ) then
+       if( leng_origin ) then
            lz = ( (vk*zi(i,kt))**(-cleng) + (tunlramp*lbulk)**(-cleng) )**(-1._kind_phys/cleng)
          ! lz = vk*zi(i,kt) / (1._kind_phys+vk*zi(i,kt)/(tunlramp*lbulk))
        else
@@ -2796,7 +2880,7 @@ contains
           extend    = .true.
           extend_up = .true.
           if( kt .eq. ntop_turb ) then
-             errstring = 'zisocl: Error: Tried to extend CL to the model top'
+             ierr = 1
              return
           end if
 
@@ -2812,15 +2896,15 @@ contains
 
               do k = kbase(i,ncv+cntu+1) - 1, ktop(i,ncv+cntu+1) + 1, -1
 
-                 if( choice_tunl .eq. 'rampcl' ) then
+                 if( tunl_rampcl ) then
                      tunlramp = 0.5_kind_phys*(1._kind_phys+ctunl)*tunl
-                 elseif( choice_tunl .eq. 'rampsl' ) then
+                 elseif( tunl_rampsl ) then
                      tunlramp = ctunl*tunl
                    ! tunlramp = 0.765_kind_phys
                  else
                      tunlramp = tunl
                  endif
-                 if( choice_leng .eq. 'origin' ) then
+                 if( leng_origin ) then
                      lz = ( (vk*zi(i,k))**(-cleng) + (tunlramp*lbulk)**(-cleng) )**(-1._kind_phys/cleng)
                    ! lz = vk*zi(i,k) / (1._kind_phys+vk*zi(i,k)/(tunlramp*lbulk))
                  else
@@ -2850,15 +2934,15 @@ contains
           ! Again, calculate the contribution of potentially incorporatable CL
           ! top external interface of CL regime.
 
-          if( choice_tunl .eq. 'rampcl' ) then
+          if( tunl_rampcl ) then
               tunlramp = 0.5_kind_phys*(1._kind_phys+ctunl)*tunl
-          elseif( choice_tunl .eq. 'rampsl' ) then
+          elseif( tunl_rampsl ) then
               tunlramp = ctunl*tunl
             ! tunlramp = 0.765_kind_phys
           else
               tunlramp = tunl
           endif
-          if( choice_leng .eq. 'origin' ) then
+          if( leng_origin ) then
               lz = ( (vk*zi(i,kt))**(-cleng) + (tunlramp*lbulk)**(-cleng) )**(-1._kind_phys/cleng)
             ! lz = vk*zi(i,kt) / (1._kind_phys+vk*zi(i,kt)/(tunlramp*lbulk))
           else
@@ -2894,15 +2978,15 @@ contains
 
            ! Calculate contribution of potentially incorporable CL base interface
 
-           if( choice_tunl .eq. 'rampcl' ) then
+           if( tunl_rampcl ) then
                tunlramp = 0.5_kind_phys*(1._kind_phys+ctunl)*tunl
-           elseif( choice_tunl .eq. 'rampsl' ) then
+           elseif( tunl_rampsl ) then
                tunlramp = ctunl*tunl
              ! tunlramp = 0.765_kind_phys
            else
                tunlramp = tunl
            endif
-           if( choice_leng .eq. 'origin' ) then
+           if( leng_origin ) then
                lz = ( (vk*zi(i,kb))**(-cleng) + (tunlramp*lbulk)**(-cleng) )**(-1._kind_phys/cleng)
              ! lz = vk*zi(i,kb) / (1._kind_phys+vk*zi(i,kb)/(tunlramp*lbulk))
            else
@@ -2960,15 +3044,15 @@ contains
 
                   do k =  ktop(i,ncv-1) + 1, kbase(i,ncv-1) - 1
 
-                     if( choice_tunl .eq. 'rampcl' ) then
+                     if( tunl_rampcl ) then
                          tunlramp = 0.5_kind_phys*(1._kind_phys+ctunl)*tunl
-                     elseif( choice_tunl .eq. 'rampsl' ) then
+                     elseif( tunl_rampsl ) then
                          tunlramp = ctunl*tunl
                        ! tunlramp = 0.765_kind_phys
                      else
                          tunlramp = tunl
                      endif
-                     if( choice_leng .eq. 'origin' ) then
+                     if( leng_origin ) then
                          lz = ( (vk*zi(i,k))**(-cleng) + (tunlramp*lbulk)**(-cleng) )**(-1._kind_phys/cleng)
                        ! lz = vk*zi(i,k) / (1._kind_phys+vk*zi(i,k)/(tunlramp*lbulk))
                      else
@@ -3040,15 +3124,15 @@ contains
                 
               else
 
-                  if( choice_tunl .eq. 'rampcl' ) then
+                  if( tunl_rampcl ) then
                       tunlramp = 0.5_kind_phys*(1._kind_phys+ctunl)*tunl
-                  elseif( choice_tunl .eq. 'rampsl' ) then
+                  elseif( tunl_rampsl ) then
                       tunlramp = ctunl*tunl
                     ! tunlramp = 0.765_kind_phys
                   else
                       tunlramp = tunl
                   endif
-                  if( choice_leng .eq. 'origin' ) then
+                  if( leng_origin ) then
                       lz = ( (vk*zi(i,kb))**(-cleng) + (tunlramp*lbulk)**(-cleng) )**(-1._kind_phys/cleng)
                     ! lz = vk*zi(i,kb) / (1._kind_phys+vk*zi(i,kb)/(tunlramp*lbulk))
                   else
@@ -3066,7 +3150,7 @@ contains
           end do ! End of merging test 'do while' loop
 
           if( (kb.eq.pver+1) .and. (ncv.ne.1) ) then 
-               errstring = 'Major mistake zisocl: the CL based at surface is not indexed 1'
+               ierr = 2
                return
           end if
 
@@ -3152,15 +3236,15 @@ contains
            ! -------------------------------------------------------------- ! 
           
            do k = kt + 1, kb - 1
-              if( choice_tunl .eq. 'rampcl' ) then
+              if( tunl_rampcl ) then
                   tunlramp = 0.5_kind_phys*(1._kind_phys+ctunl)*tunl
-              elseif( choice_tunl .eq. 'rampsl' ) then
+              elseif( tunl_rampsl ) then
                   tunlramp = ctunl*tunl
                 ! tunlramp = 0.765_kind_phys
               else
                   tunlramp = tunl
               endif
-              if( choice_leng .eq. 'origin' ) then
+              if( leng_origin ) then
                   lz = ( (vk*zi(i,k))**(-cleng) + (tunlramp*lbulk)**(-cleng) )**(-1._kind_phys/cleng)
                 ! lz = vk*zi(i,k) / (1._kind_phys+vk*zi(i,k)/(tunlramp*lbulk))
               else
@@ -3244,6 +3328,7 @@ contains
     ! Set x = max(xmin,x) at the end                                            ! 
     ! ------------------------------------------------------------------------- !
 
+    !$acc routine seq
     real(kind_phys), intent(in)     :: a, b, c
     real(kind_phys)  qq, rr, dd, theta, aa, bb, x1, x2, x3
     real(kind_phys), parameter      :: xmin = 1.e-2_kind_phys
@@ -3274,7 +3359,7 @@ contains
 
     end function compute_cubic
 
-    subroutine compute_radf( choice_radf, i, ncol, pver, ncvmax, ncvfin, ktop, qmin, &
+    subroutine compute_radf( i, ncol, pver, ncvmax, ncvfin, ktop, qmin, &
                              ql, pi, qrlw, g, cldeff, zi, chs, lwp_CL, opt_depth_CL,  &
                              radinvfrac_CL, radf_CL )
       ! -------------------------------------------------------------------------- !
@@ -3290,7 +3375,7 @@ contains
       !-----------------!
       ! Input variables !
       !-----------------!
-      character(len=6), intent(in) :: choice_radf  ! Method for calculating radf
+      !$acc routine seq
       integer,  intent(in)  :: i                   ! Index of current column
       integer,  intent(in)  :: ncol               ! Number of atmospheric columns
       integer,  intent(in)  :: pver                ! Number of atmospheric layers
@@ -3309,10 +3394,10 @@ contains
       !------------------!
       ! Output variables !
       !------------------!
-      real(kind_phys), intent(out) :: lwp_CL(ncvmax)         ! LWP in the CL top layer [ kg/m2 ]
-      real(kind_phys), intent(out) :: opt_depth_CL(ncvmax)   ! Optical depth of the CL top layer
-      real(kind_phys), intent(out) :: radinvfrac_CL(ncvmax)  ! Fraction of LW radiative cooling confined in the top portion of CL
-      real(kind_phys), intent(out) :: radf_CL(ncvmax)        ! Buoyancy production at the CL top due to radiative cooling [ m2/s3 ]
+      real(kind_phys), intent(inout) :: lwp_CL(ncol,ncvmax)         ! LWP in the CL top layer [ kg/m2 ]
+      real(kind_phys), intent(inout) :: opt_depth_CL(ncol,ncvmax)   ! Optical depth of the CL top layer
+      real(kind_phys), intent(inout) :: radinvfrac_CL(ncol,ncvmax)  ! Fraction of LW radiative cooling confined in the top portion of CL
+      real(kind_phys), intent(inout) :: radf_CL(ncol,ncvmax)        ! Buoyancy production at the CL top due to radiative cooling [ m2/s3 ]
 
       !-----------------!
       ! Local variables !
@@ -3324,10 +3409,12 @@ contains
       !-----------------!
       ! Begin main code !
       !-----------------!
-      lwp_CL        = 0._kind_phys
-      opt_depth_CL  = 0._kind_phys
-      radinvfrac_CL = 0._kind_phys
-      radf_CL       = 0._kind_phys
+      do ncv = 1, ncvmax
+        lwp_CL(i,ncv)        = 0._kind_phys
+        opt_depth_CL(i,ncv)  = 0._kind_phys
+        radinvfrac_CL(i,ncv) = 0._kind_phys
+        radf_CL(i,ncv)       = 0._kind_phys
+      end do
 
       ! ---------------------------------------- !
       ! Perform do loop for individual CL regime !
@@ -3337,7 +3424,7 @@ contains
         !-----------------------------------------------------!
         ! Compute radf for each CL regime and for each column !
         !-----------------------------------------------------!
-        if( choice_radf .eq. 'orig' ) then
+        if( radf_orig ) then
           if( ql(i,kt) .gt. qmin .and. ql(i,kt-1) .lt. qmin ) then
             lwp       = ql(i,kt) * ( pi(i,kt+1) - pi(i,kt) ) / g
             opt_depth = 156._kind_phys * lwp  ! Estimated LW optical depth in the CL top layer
@@ -3351,7 +3438,7 @@ contains
             ! radf = 0._kind_phys
           end if
 
-        elseif( choice_radf .eq. 'ramp' ) then
+        elseif( radf_ramp ) then
 
           lwp         = ql(i,kt) * ( pi(i,kt+1) - pi(i,kt) ) / g
           opt_depth   = 156._kind_phys * lwp  ! Estimated LW optical depth in the CL top layer
@@ -3360,7 +3447,7 @@ contains
           radf        = qrlw(i,kt) / ( pi(i,kt) - pi(i,kt+1) ) ! Cp*radiative cooling [W/kg]
           radf        = max( radinvfrac * radf * ( zi(i,kt) - zi(i,kt+1) ), 0._kind_phys ) * chs(i,kt)
 
-        elseif( choice_radf .eq. 'maxi' ) then
+        elseif( radf_maxi ) then
 
           ! Radiative flux divergence both in 'kt' and 'kt-1' layers are included
           ! 1. From 'kt' layer
@@ -3377,10 +3464,10 @@ contains
 
         endif
 
-        lwp_CL(ncv)        = lwp
-        opt_depth_CL(ncv)  = opt_depth
-        radinvfrac_CL(ncv) = radinvfrac
-        radf_CL(ncv)       = radf
+        lwp_CL(i,ncv)        = lwp
+        opt_depth_CL(i,ncv)  = opt_depth
+        radinvfrac_CL(i,ncv) = radinvfrac
+        radf_CL(i,ncv)       = radf
       end do ! ncv = 1, ncvfin(i)
     end subroutine compute_radf
 END MODULE eddy_diff
