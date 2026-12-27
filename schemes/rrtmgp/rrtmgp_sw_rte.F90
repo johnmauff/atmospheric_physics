@@ -12,7 +12,7 @@ contains
 !> \section arg_table_rrtmgp_sw_rte_run Argument Table
 !! \htmlinclude rrtmgp_sw_rte_run.html
 !!
-   subroutine rrtmgp_sw_rte_run(doswrad, doswclrsky, doswallsky, nday, iter_num, rrtmgp_phys_blksz, sw_optical_props, &
+   subroutine rrtmgp_sw_rte_run(doswrad, doswclrsky, doswallsky, nday, sw_optical_props, &
                                  sw_optical_props_clouds, aersw, coszen_day, toa_src_sw, sfc_alb_dir, sfc_alb_dif,    &
                                  flux_clrsky, flux_allsky, errmsg, errflg)
     use ccpp_kinds,               only: kind_phys
@@ -28,8 +28,6 @@ contains
     logical, intent(in) :: doswallsky                                           !< Flag to compute all-sky fluxes
 
     integer, intent(in) :: nday                                                 !< Number of horizontal daylight points
-    integer, intent(in) :: iter_num                                             !< Radiation subcycle iteration number
-    integer, intent(in) :: rrtmgp_phys_blksz                                    !< Number of horizontal points to process at once
 
     real(kind_phys), dimension(:,:),   intent(in) :: toa_src_sw                 !< Top-of-atmosphere flux on g-points [W m-2]
     real(kind_phys), dimension(:,:),   intent(in) :: sfc_alb_dir                !< Albedo direct at surface [fraction]
@@ -46,17 +44,11 @@ contains
     character(len=*), intent(out) :: errmsg                                     !< CCPP error message
     integer,          intent(out) :: errflg                                     !< CCPP error flag
 
-    ! Local variables
-    integer :: iCol, iCol2 
-
     ! Initialize CCPP error handling variables
     errmsg = ''
     errflg = 0
 
-    if (.not. doswrad .or. rrtmgp_phys_blksz == 0) return
-
-    iCol = ((iter_num - 1) * rrtmgp_phys_blksz) + 1
-    iCol2 = min(iCol + rrtmgp_phys_blksz - 1, nday)
+    if (.not. doswrad .or. nday == 0) return
 
     ! ###################################################################################
     !
@@ -83,7 +75,7 @@ contains
     if (doswclrsky .and. errflg == 0) then
        errmsg = rte_sw(     &
                   sw_optical_props%optical_props,          & ! IN  - optical-properties
-                  coszen_day(iCol:iCol2),                  & ! IN  - Cosine of solar zenith angle
+                  coszen_day,                              & ! IN  - Cosine of solar zenith angle
                   toa_src_sw,                              & ! IN  - incident solar flux at TOA
                   sfc_alb_dir,                             & ! IN  - Shortwave surface albedo (direct)
                   sfc_alb_dif,                             & ! IN  - Shortwave surface albedo (diffuse)
@@ -112,7 +104,7 @@ contains
        if (errflg == 0) then
           errmsg = rte_sw(     &
                sw_optical_props%optical_props,  & ! IN  - optical-properties
-               coszen_day(iCol:iCol2),          & ! IN  - Cosine of solar zenith angle
+               coszen_day,                      & ! IN  - Cosine of solar zenith angle
                toa_src_sw,                      & ! IN  - incident solar flux at TOA
                sfc_alb_dir,                     & ! IN  - Shortwave surface albedo (direct)
                sfc_alb_dif,                     & ! IN  - Shortwave surface albedo (diffuse)

@@ -48,18 +48,6 @@
 [ccpp-arg-table]
   name  = rrtmgp_pre_timestep_init
   type  = scheme
-[ ncol ]
-  standard_name = horizontal_dimension
-  units = count
-  type = integer
-  dimensions = ()
-  intent = in
-[ coszrs ]
-  standard_name = cosine_of_solar_zenith_angle_for_radiation
-  units = 1
-  type = real | kind = kind_phys
-  dimensions = (horizontal_dimension)
-  intent = in
 [ nstep ]
   standard_name = current_timestep_number
   units = count
@@ -84,37 +72,42 @@
   type = integer
   dimensions = ()
   intent = in
+[ trick_rrtmgp ]
+  standard_name = do_trick_rrtmgp
+  units = flag
+  type = logical
+  dimensions = ()
+  intent = in
+[ nlay ]
+  standard_name = number_of_vertical_layers_in_RRTMGP
+  units = count
+  type = integer
+  dimensions = ()
+  intent = in
+[ pverp ]
+  standard_name = vertical_interface_dimension
+  units = count
+  type = integer
+  dimensions = ()
+  intent = in
+[ pint ]
+  standard_name = air_pressure_at_interface
+  units = Pa
+  type = real | kind = kind_phys
+  dimensions = (horizontal_dimension, vertical_interface_dimension)
+  intent = in
 [ offset ]
   standard_name = number_of_seconds_until_next_shortwave_radiation_timestep
   units = s
   type = integer
   dimensions = ()
   intent = out
-[ idxday ]
-  standard_name = daytime_columns
-  units = index
-  type = integer
-  dimensions = (horizontal_dimension)
-  intent = out
-[ nday ]
-  standard_name = daytime_columns_dimension
-  units = count
-  type = integer
+[ ltrick_rrtmgp ]
+  standard_name = do_trick_rrtmgp_on_current_timestep
+  units = flag
+  type = logical
   dimensions = ()
   intent = out
-[ idxnite ]
-  standard_name = nighttime_columns
-  units = index
-  type = integer
-  dimensions =  (horizontal_dimension)
-  intent = out
-[ nnite ]
-  standard_name = nighttime_columns_dimension
-  units = count
-  type = integer
-  dimensions = ()
-  intent = out
-  dimensions = ()
 [ errmsg ]
   standard_name = ccpp_error_message
   long_name = Error message for error handling in CCPP
@@ -170,6 +163,12 @@
   type = integer
   dimensions = ()
   intent = in
+[ coszrs ]
+  standard_name = cosine_of_solar_zenith_angle_for_radiation
+  units = 1
+  type = real | kind = kind_phys
+  dimensions = (horizontal_loop_extent)
+  intent = in
 [ next_cday ]
   standard_name = fractional_calendar_days_on_end_of_next_timestep
   units = days
@@ -181,13 +180,25 @@
   units = count
   type = integer
   dimensions = ()
-  intent = in
+  intent = out
+[ idxday ]
+  standard_name = daytime_columns
+  units = index
+  type = integer
+  dimensions = (horizontal_loop_extent)
+  intent = out
 [ nnite ]
   standard_name = nighttime_columns_dimension
   units = count
   type = integer
   dimensions = ()
-  intent = in
+  intent = out
+[ idxnite ]
+  standard_name = nighttime_columns
+  units = index
+  type = integer
+  dimensions = (horizontal_loop_extent)
+  intent = out
 [ nlay ]
   standard_name = number_of_vertical_layers_in_RRTMGP
   units = count

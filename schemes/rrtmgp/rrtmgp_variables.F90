@@ -4,7 +4,6 @@ module rrtmgp_variables
  private
 
  public :: rrtmgp_variables_init
- public :: rrtmgp_variables_timestep_init
  public :: rrtmgp_variables_run
 
 CONTAINS
@@ -36,26 +35,6 @@ CONTAINS
       fluxlwup_Jac = unset_real
 
    end subroutine rrtmgp_variables_init
-
-!> \section arg_table_rrtmgp_variables_timestep_init Argument Table
-!! \htmlinclude rrtmgp_variables_timestep_init.html
-!!
-   subroutine rrtmgp_variables_timestep_init(ncol, nday, rrtmgp_phys_blksz_lw, &
-                 rrtmgp_phys_blksz_sw, errmsg, errflg)
-      integer,             intent(in) :: nday                 ! Daytime points dimension
-      integer,             intent(in) :: ncol                 ! Total horizontal gridpoints
-      integer,            intent(out) :: rrtmgp_phys_blksz_lw ! Number of LW columns to process at once
-      integer,            intent(out) :: rrtmgp_phys_blksz_sw ! Number of SW columns to process at once
-      character(len=*),   intent(out) :: errmsg
-      integer,            intent(out) :: errflg
-
-      errflg = 0
-      errmsg = ''
-
-      rrtmgp_phys_blksz_lw = ncol
-      rrtmgp_phys_blksz_sw = nday
-
-   end subroutine rrtmgp_variables_timestep_init
 
 !> \section arg_table_rrtmgp_variables_run Argument Table
 !! \htmlinclude rrtmgp_variables_run.html

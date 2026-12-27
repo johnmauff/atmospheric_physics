@@ -6,7 +6,8 @@ The adapter holds CAM policy that does not belong inside RRTMGP: when
 shortwave and longwave run (``rrtmgp_pre``), where CAM's aerosol optics run,
 which CAM schemes fill the package's hooks, and what happens after
 radiation (heating carried between radiation steps, net heating, coupler
-output, freeing RRTMGP's objects, the state update).
+output, freeing RRTMGP's objects -- the shortwave ones right after the
+shortwave, the rest at the end -- and the state update).
 
 Two forms, differing only in where the aerosol optics role runs:
 ``rrtmgp`` -- right after rrtmgp_pre, before the package (CAM4, CAM7);
@@ -23,6 +24,7 @@ from parameterizations.rrtmgp_package import rrtmgp_longwave, rrtmgp_prepare, rr
 rrtmgp_pre                        = ccpp_scheme_ref("rrtmgp_pre")
 rrtmgp_dry_static_energy_tendency = ccpp_scheme_ref("rrtmgp_dry_static_energy_tendency")
 calculate_net_heating             = ccpp_scheme_ref("calculate_net_heating")
+rrtmgp_sw_post                    = ccpp_scheme_ref("rrtmgp_sw_post")
 rrtmgp_post                       = ccpp_scheme_ref("rrtmgp_post")
 rrtmgp_diagnostics                = ccpp_scheme_ref("rrtmgp_diagnostics")
 
@@ -51,13 +53,14 @@ def _cam_rrtmgp(before_package, in_shortwave):
                      aerosol_optics=in_shortwave,
                      cloud_diagnostics=rrtmgp_cloud_diagnostics,
                      diagnostics=rrtmgp_sw_diagnostics)
+    rrtmgp_sw_post()                              # free the shortwave objects before the longwave
     rrtmgp_longwave(n_calls=NDIAG,
                     next_call=rrtmgp_subcycle,
                     gas_source=rrtmgp_constituents,
                     diagnostics=rrtmgp_lw_diagnostics)
     rrtmgp_dry_static_energy_tendency()           # heating carried between radiation steps
     calculate_net_heating()                       # net radiative heating and fluxes
-    rrtmgp_post()                                 # coupler output, free RRTMGP objects
+    rrtmgp_post()                                 # coupler output, free the longwave objects
     rrtmgp_diagnostics()                          # history output
     update_temperature()
 

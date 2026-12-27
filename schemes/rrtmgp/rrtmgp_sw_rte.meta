@@ -44,18 +44,6 @@
   type = integer
   dimensions = ()
   intent = in
-[ iter_num ]
-  standard_name = iteration_number_for_radiation_subcycle
-  units = count
-  type = integer
-  dimensions = ()
-  intent = in
-[ rrtmgp_phys_blksz ]
-  standard_name = number_of_columns_per_shortwave_block_for_RRTMGP
-  units = count
-  type = integer
-  dimensions = ()
-  intent = in
 [ sw_optical_props ]
   standard_name = shortwave_atmosphere_optical_properties_object_for_RRTMGP
   units = none

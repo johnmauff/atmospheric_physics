@@ -331,7 +331,7 @@ contains
 !> \section arg_table_rrtmgp_sw_gas_optics_run Argument Table
 !! \htmlinclude rrtmgp_sw_gas_optics_run.html
 !!
-  subroutine rrtmgp_sw_gas_optics_run(dosw, iter_num, ncol, rrtmgp_phys_blksz, p_lay, p_lev, t_lay,  &
+  subroutine rrtmgp_sw_gas_optics_run(dosw, ncol, p_lay, p_lev, t_lay,  &
              gas_concs, sw_optical_props, sw_gas_props, toa_src_sw, errmsg, errflg)
    use ccpp_kinds,              only: kind_phys
    use ccpp_gas_optics_rrtmgp,  only: ty_gas_optics_rrtmgp_ccpp
@@ -340,9 +340,7 @@ contains
    use radiation_tools,         only: check_error_msg
    ! Inputs
    logical,                           intent(in) :: dosw                        !< Flag for whether to perform shortwave calculation
-   integer,                           intent(in) :: iter_num                    !< Subcycle iteration number
    integer,                           intent(in) :: ncol                        !< Daytime points dimension
-   integer,                           intent(in) :: rrtmgp_phys_blksz           !< Number of horizontal points to process at once
    real(kind_phys), dimension(:,:),   intent(in) :: p_lay                       !< Air pressure at midpoints [Pa]
    real(kind_phys), dimension(:,:),   intent(in) :: p_lev                       !< Air pressure at interfaces [Pa]
    real(kind_phys), dimension(:,:),   intent(in) :: t_lay                       !< Air temperature at midpoints [K]
@@ -355,9 +353,6 @@ contains
    character(len=*),                  intent(out)   :: errmsg
    integer,                           intent(out)   :: errflg
 
-   ! Local variables
-   integer :: iCol, iCol2
-
    ! Set error variables
    errmsg = ''
    errflg = 0
@@ -366,15 +361,12 @@ contains
       return
    end if
 
-   iCol = ((iter_num - 1) * rrtmgp_phys_blksz) + 1
-   iCol2= min(iCol + rrtmgp_phys_blksz - 1, ncol)
-
    !$acc data copyin(sw_gas_props%gas_props,p_lay,p_lev,t_lay,gas_concs%gas_concs) &
    !$acc     copyout(toa_src_sw)
    errmsg = sw_gas_props%gas_props%gas_optics(&
-         p_lay(iCol:iCol2,:),             & ! IN  - Pressure @ layer-centers (Pa)
-         p_lev(iCol:iCol2,:),             & ! IN  - Pressure @ layer-interfaces (Pa)
-         t_lay(iCol:iCol2,:),             & ! IN  - Temperature @ layer-centers (K)
+         p_lay,                           & ! IN  - Pressure @ layer-centers (Pa)
+         p_lev,                           & ! IN  - Pressure @ layer-interfaces (Pa)
+         t_lay,                           & ! IN  - Temperature @ layer-centers (K)
          gas_concs%gas_concs,             & ! IN  - RRTMGP DDT: trace gas volume mixing-ratios
          sw_optical_props%optical_props,  & ! OUT - RRTMGP DDT: Shortwave optical properties, by
                                             !                   spectral point (tau,ssa,g)

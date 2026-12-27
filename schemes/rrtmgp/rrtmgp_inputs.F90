@@ -32,7 +32,7 @@ end subroutine rrtmgp_inputs_init
 !> \section arg_table_rrtmgp_inputs_run Argument Table
 !! \htmlinclude rrtmgp_inputs_run.html
 !!
-subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
+subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, ltrick_rrtmgp,   &
                   pmid, pint, t, nday, idxday, coszrs, kdist_sw, kdist_lw,     &
                   lwup, stebol, ncol, ktopcam, ktoprad, nswbands, asdir, asdif,&
                   sw_low_bounds, sw_high_bounds, aldir, aldif, nlay, pverp,    &
@@ -63,7 +63,7 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
      logical,                              intent(in) :: dolw                  ! Flag for performing the longwave calculation
      logical,                              intent(in) :: do_snow               ! Flag for whether the cloud snow fraction argument should be used
      logical,                              intent(in) :: do_graupel            ! Flag for whether the cloud graupel fraction argument should be used
-     logical,                              intent(in) :: trick_rrtmgp          ! Flag for whether to trick RRTMGP levels
+     logical,                              intent(in) :: ltrick_rrtmgp         ! Trick RRTMGP levels this timestep (rrtmgp_pre_timestep_init)
      integer,         dimension(:),        intent(in) :: idxday                ! Indices of daylight columns
      real(kind_phys), dimension(:,:),      intent(in) :: pmid                  ! Air pressure at midpoint (Pa)
      real(kind_phys), dimension(:,:),      intent(in) :: pint                  ! Air pressure at interface (Pa)
@@ -110,10 +110,9 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
      ! Local variables
      real(kind_phys) :: tref_min
      real(kind_phys) :: tref_max
-     real(kind_phys) :: pint_min1, pint_min2
      integer :: idx, kdx, iband, ngpt
      integer :: band_kind(nswbands)  ! 1: visible, 2: near-infrared, 3: straddles both
-     logical :: ltrick_rrtmgp, all_layers
+     logical :: all_layers
 
      ! Set error variables
      errmsg = ''
@@ -124,15 +123,10 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
      end if
 
      !------------------------------------------------------------------------------
-     ! Compile logic to determine whether it is necessary AND possible to 'trick'
-     ! rrtmgp to violate its own validity limits by hacking its vertical grid.
-     ! Conditions:
-     !   1) top CAM interface (k=1) is above 1 Pa
-     !   2) next interface (k=2) is below 1 Pa
-     !   3) RRTMGP is asked to active over ALL CAM layers
-     !      (nlay=pverp, e.g., set by spec p_top_for_equil_rad=0.)
-     !   4) dycore is NOT MPAS
-     !
+     ! Whether it is necessary AND possible to 'trick' rrtmgp to violate its own
+     ! validity limits by hacking its vertical grid (ltrick_rrtmgp) is decided
+     ! once per timestep over all columns of the task, in
+     ! rrtmgp_pre_timestep_init, so it does not depend on the column block.
      ! These conditions are generally only satisfied in a non-MPAS MT configuration
      !------------------------------------------------------------------------------
      ! The kernels below run on the device. The clauses copy only when the
@@ -144,22 +138,6 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, trick_rrtmgp,    &
      !$acc      copy(t_sfc, emis_sfc, cldfprime, t_day, pmid_day, pint_day, coszrs_day, &
      !$acc           alb_dir, alb_dif) &
      !$acc      copyout(t_rad, pmid_rad, pint_rad)
-
-     ltrick_rrtmgp = .false.
-     if (trick_rrtmgp .and. (nlay==pverp)) then
-        ! minval(pint(:,1)) and minval(pint(:,2)), on the device (min is exact
-        ! in any order)
-        pint_min1 = huge(1._kind_phys)
-        pint_min2 = huge(1._kind_phys)
-        !$acc wait
-        !$acc parallel loop default(present) reduction(min:pint_min1, pint_min2)
-        do idx = 1, size(pint, 1)
-           pint_min1 = min(pint_min1, pint(idx,1))
-           pint_min2 = min(pint_min2, pint(idx,2))
-        end do
-        ! we can and need to trick rrtmgp
-        ltrick_rrtmgp = (pint_min1 < 1._kind_phys) .and. (pint_min2 > 1._kind_phys)
-     end if
 
      ! RRTMGP set state
      ! Surface temp set based on longwave up flux.

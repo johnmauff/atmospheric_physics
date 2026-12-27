@@ -65,8 +65,8 @@
   type = logical
   dimensions = ()
   intent = in
-[ trick_rrtmgp ]
-  standard_name = do_trick_rrtmgp
+[ ltrick_rrtmgp ]
+  standard_name = do_trick_rrtmgp_on_current_timestep
   units = flag
   type = logical
   dimensions = ()

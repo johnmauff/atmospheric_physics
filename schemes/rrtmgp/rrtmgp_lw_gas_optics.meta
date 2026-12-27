@@ -55,20 +55,8 @@
   type = logical
   dimensions = ()
   intent = in
-[ iter_num ]
-  standard_name = iteration_number_for_radiation_subcycle
-  units = count
-  type = integer
-  dimensions = ()
-  intent = in
 [ ncol ]
   standard_name =  horizontal_loop_extent
-  units = count
-  type = integer
-  dimensions = ()
-  intent = in
-[ rrtmgp_phys_blksz ]
-  standard_name = number_of_columns_per_longwave_block_for_RRTMGP
   units = count
   type = integer
   dimensions = ()
@@ -79,8 +67,9 @@
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent,number_of_vertical_layers_in_RRTMGP)
   intent = in
-  # memory_space = device stated here: the run passes it as a 2-D column
-  # section, x(iCol:iCol2,:), which xdsl-ccpp's source check counts as a host use
+  # memory_space = device stated here (kept from when the run passed it as a
+  # 2-D column section, which xdsl-ccpp's source check counts as a host use):
+  # the run copies it on the device into a contiguous array for RRTMGP
   memory_space = device
 [ p_lev ]
   standard_name = air_pressure_at_interface_for_RRTMGP
@@ -88,8 +77,9 @@
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent,number_of_vertical_interfaces_in_RRTMGP)
   intent = in
-  # memory_space = device stated here: the run passes it as a 2-D column
-  # section, x(iCol:iCol2,:), which xdsl-ccpp's source check counts as a host use
+  # memory_space = device stated here (kept from when the run passed it as a
+  # 2-D column section, which xdsl-ccpp's source check counts as a host use):
+  # the run copies it on the device into a contiguous array for RRTMGP
   memory_space = device
 [ t_lay ]
   standard_name = air_temperature_for_RRTMGP
@@ -97,8 +87,9 @@
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent,number_of_vertical_layers_in_RRTMGP)
   intent = in
-  # memory_space = device stated here: the run passes it as a 2-D column
-  # section, x(iCol:iCol2,:), which xdsl-ccpp's source check counts as a host use
+  # memory_space = device stated here (kept from when the run passed it as a
+  # 2-D column section, which xdsl-ccpp's source check counts as a host use):
+  # the run copies it on the device into a contiguous array for RRTMGP
   memory_space = device
 [ tsfg ]
   standard_name = ground_temperature_at_surface_for_radiation

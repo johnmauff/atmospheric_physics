@@ -1,0 +1,58 @@
+[ccpp-table-properties]
+  name = rrtmgp_sw_post
+  type = scheme
+  dependencies = utils/rrtmgp_free_objects.F90
+
+[ccpp-arg-table]
+  name  = rrtmgp_sw_post_run
+  type  = scheme
+[ atm_optics_sw ]
+  standard_name = shortwave_atmosphere_optical_properties_object_for_RRTMGP
+  units = none
+  type = ty_optical_props_2str_ccpp
+  dimensions = ()
+  intent = inout
+[ cloud_sw ]
+  standard_name = shortwave_cloud_optical_properties_object_for_RRTMGP
+  units = none
+  type = ty_optical_props_2str_ccpp
+  dimensions = ()
+  intent = inout
+[ aer_sw ]
+  standard_name = shortwave_aerosol_optical_properties_object_for_RRTMGP
+  units = none
+  type = ty_optical_props_2str_ccpp
+  dimensions = ()
+  intent = inout
+[ fsw ]
+  standard_name = shortwave_all_sky_flux_object_for_RRTMGP
+  units = none
+  type = ty_fluxes_byband_ccpp
+  dimensions = ()
+  intent = inout
+[ fswc ]
+  standard_name = shortwave_clear_sky_flux_object_for_RRTMGP
+  units = none
+  type = ty_fluxes_broadband_ccpp
+  dimensions = ()
+  intent = inout
+[ gas_concs_sw ]
+  standard_name = shortwave_gas_volume_mixing_ratios_object_for_RRTMGP
+  units = none
+  type = ty_gas_concs_ccpp
+  dimensions = ()
+  intent = inout
+[ errmsg ]
+  standard_name = ccpp_error_message
+  long_name = Error message for error handling in CCPP
+  units = none
+  type = character | kind = len=*
+  dimensions = ()
+  intent = out
+[ errflg ]
+  standard_name = ccpp_error_code
+  long_name = Error flag for error handling in CCPP
+  units = 1
+  type = integer
+  dimensions = ()
+  intent = out

@@ -315,7 +315,7 @@ contains
 !> \section arg_table_rrtmgp_lw_gas_optics_run Argument Table
 !! \htmlinclude rrtmgp_lw_gas_optics_run.html
 !!
-  subroutine rrtmgp_lw_gas_optics_run(dolw, iter_num, ncol, rrtmgp_phys_blksz, p_lay, p_lev, t_lay, tsfg, &
+  subroutine rrtmgp_lw_gas_optics_run(dolw, ncol, p_lay, p_lev, t_lay, tsfg, &
              gas_concs, lw_optical_props_clrsky, sources, t_lev, include_interface_temp, lw_gas_props,    &
              errmsg, errflg)
    use ccpp_kinds,              only: kind_phys
@@ -327,9 +327,7 @@ contains
    ! Inputs
    logical,                           intent(in) :: dolw                        !< Flag for whether to perform longwave calculation
    logical,                           intent(in) :: include_interface_temp      !< Flag for whether to include interface temperature in calculation
-   integer,                           intent(in) :: iter_num                    !< Subcycle iteration number
    integer,                           intent(in) :: ncol                        !< Total number of columns
-   integer,                           intent(in) :: rrtmgp_phys_blksz           !< Number of horizontal points to process at once
    real(kind_phys), dimension(:,:),   intent(in) :: p_lay                       !< Air pressure at midpoints [Pa]
    real(kind_phys), dimension(:,:),   intent(in) :: p_lev                       !< Air pressure at interfaces [Pa]
    real(kind_phys), dimension(:,:),   intent(in) :: t_lay                       !< Air temperature at midpoints [K]
@@ -345,7 +343,17 @@ contains
    integer,                           intent(out)   :: errflg
 
    ! Local variables
-   integer :: iCol, iCol2
+   ! Contiguous copies of the column inputs. The dummies may be a block of
+   ! columns of a larger array (x(its:ite,:), not contiguous), and RRTMGP's
+   ! gas optics passes p_lay, p_lev, t_lay and t_lev on to explicit-shape
+   ! dummies (source() in mo_gas_optics_rrtmgp, interpolation,
+   ! compute_tau_absorption and compute_Planck_source in the kernels). There a
+   ! non-contiguous actual becomes a host temporary: absent on the device, or
+   ! stale there when the data lives on the device. tsfg is 1-D, so its
+   ! column block is contiguous already.
+   real(kind_phys), allocatable :: p_lay_c(:,:), p_lev_c(:,:), t_lay_c(:,:)
+   real(kind_phys), allocatable :: t_lev_c(:,:)
+   integer :: icol, ilay, nlay, nlev
 
    ! Set error variables
    errmsg = ''
@@ -355,36 +363,60 @@ contains
       return
    end if
 
-   iCol = ((iter_num - 1) * rrtmgp_phys_blksz) + 1
-   iCol2= min(iCol + rrtmgp_phys_blksz - 1, ncol)
+   nlay = size(p_lay, 2)
+   nlev = size(p_lev, 2)
+   allocate(p_lay_c(ncol, nlay), p_lev_c(ncol, nlev), t_lay_c(ncol, nlay))
 
    !$acc data copyin(lw_gas_props%gas_props, p_lay, p_lev, t_lay,  &
    !$acc             tsfg, gas_concs%gas_concs)  &
    !$acc        copy(sources%sources, sources%sources%lay_source,                  &
    !$acc             sources%sources%sfc_source,                  &
    !$acc             sources%sources%lev_source,                  &
-   !$acc             sources%sources%sfc_source_jac)
+   !$acc             sources%sources%sfc_source_jac)              &
+   !$acc      create(p_lay_c, p_lev_c, t_lay_c)
+
+   ! The copies are made where the inputs live (rrtmgp_inputs writes p_lay,
+   ! p_lev and t_lay on the device); a copy changes no values.
+   !$acc parallel loop gang vector collapse(2) default(present)
+   do ilay = 1, nlay
+      do icol = 1, ncol
+         p_lay_c(icol,ilay) = p_lay(icol,ilay)
+         t_lay_c(icol,ilay) = t_lay(icol,ilay)
+      end do
+   end do
+   !$acc parallel loop gang vector collapse(2) default(present)
+   do ilay = 1, nlev
+      do icol = 1, ncol
+         p_lev_c(icol,ilay) = p_lev(icol,ilay)
+      end do
+   end do
 
    if (include_interface_temp) then
+      ! t_lev is host data (rrtmgp_variables_init sets it on the host; no
+      ! scheme uses it on the device), so its contiguous copy is made on the
+      ! host; RRTMGP copies that in.
+      allocate(t_lev_c(ncol, size(t_lev, 2)))
+      t_lev_c(:,:) = t_lev(1:ncol,:)
       errmsg = lw_gas_props%gas_props%gas_optics(&
-            p_lay(iCol:iCol2,:),                   & ! IN  - Pressure @ layer-centers (Pa)
-            p_lev(iCol:iCol2,:),                   & ! IN  - Pressure @ layer-interfaces (Pa)
-            t_lay(iCol:iCol2,:),                   & ! IN  - Temperature @ layer-centers (K)
-            tsfg(iCol:iCol2),                      & ! IN  - Skin-temperature (K)
+            p_lay_c,                               & ! IN  - Pressure @ layer-centers (Pa)
+            p_lev_c,                               & ! IN  - Pressure @ layer-interfaces (Pa)
+            t_lay_c,                               & ! IN  - Temperature @ layer-centers (K)
+            tsfg,                                  & ! IN  - Skin-temperature (K)
             gas_concs%gas_concs,                   & ! IN  - RRTMGP DDT: trace gas volume mixing-ratios
             lw_optical_props_clrsky%optical_props, & ! OUT - RRTMGP DDT: longwave optical properties
             sources%sources,                       & ! OUT - RRTMGP DDT: source functions
-            tlev=t_lev(iCol:iCol2,:))                ! IN  - Temperature @ layer-interfaces (K) (optional)
+            tlev=t_lev_c)                            ! IN  - Temperature @ layer-interfaces (K) (optional)
       call check_error_msg('rrtmgp_lw_main_gas_optics', errmsg)
       if (len_trim(errmsg) /= 0) then
          errflg = 1
       end if
+      deallocate(t_lev_c)
    else
       errmsg = lw_gas_props%gas_props%gas_optics(&
-            p_lay(iCol:iCol2,:),                   & ! IN  - Pressure @ layer-centers (Pa)
-            p_lev(iCol:iCol2,:),                   & ! IN  - Pressure @ layer-interfaces (Pa)
-            t_lay(iCol:iCol2,:),                   & ! IN  - Temperature @ layer-centers (K)
-            tsfg(iCol:iCol2),                      & ! IN  - Skin-temperature (K)
+            p_lay_c,                               & ! IN  - Pressure @ layer-centers (Pa)
+            p_lev_c,                               & ! IN  - Pressure @ layer-interfaces (Pa)
+            t_lay_c,                               & ! IN  - Temperature @ layer-centers (K)
+            tsfg,                                  & ! IN  - Skin-temperature (K)
             gas_concs%gas_concs,                   & ! IN  - RRTMGP DDT: trace gas volumne mixing-ratios
             lw_optical_props_clrsky%optical_props, & ! OUT - RRTMGP DDT: longwave optical properties
             sources%sources)                         ! OUT - RRTMGP DDT: source functions
@@ -394,6 +426,7 @@ contains
       end if
    end if
    !$acc end data
+   deallocate(p_lay_c, p_lev_c, t_lay_c)
 
   end subroutine rrtmgp_lw_gas_optics_run
 

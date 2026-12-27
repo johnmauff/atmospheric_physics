@@ -1,6 +1,7 @@
 [ccpp-table-properties]
   name = rrtmgp_post
   type = scheme
+  dependencies = utils/rrtmgp_free_objects.F90
 
 [ccpp-arg-table]
   name  = rrtmgp_post_run
@@ -41,36 +42,6 @@
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent,vertical_layer_dimension)
   intent = in
-[ atm_optics_sw ]
-  standard_name = shortwave_atmosphere_optical_properties_object_for_RRTMGP
-  units = none
-  type = ty_optical_props_2str_ccpp
-  dimensions = ()
-  intent = inout
-[ cloud_sw ]
-  standard_name = shortwave_cloud_optical_properties_object_for_RRTMGP
-  units = none
-  type = ty_optical_props_2str_ccpp
-  dimensions = ()
-  intent = inout
-[ aer_sw ]
-  standard_name = shortwave_aerosol_optical_properties_object_for_RRTMGP
-  units = none
-  type = ty_optical_props_2str_ccpp
-  dimensions = ()
-  intent = inout
-[ fsw ]
-  standard_name = shortwave_all_sky_flux_object_for_RRTMGP
-  units = none
-  type = ty_fluxes_byband_ccpp
-  dimensions = ()
-  intent = inout
-[ fswc ]
-  standard_name = shortwave_clear_sky_flux_object_for_RRTMGP
-  units = none
-  type = ty_fluxes_broadband_ccpp
-  dimensions = ()
-  intent = inout
 [ atm_optics_lw ]
   standard_name = longwave_atmosphere_optical_properties_object_for_RRTMGP
   units = none
@@ -131,12 +102,6 @@
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = out
-[ gas_concs_sw ]
-  standard_name = shortwave_gas_volume_mixing_ratios_object_for_RRTMGP
-  units = none
-  type = ty_gas_concs_ccpp
-  dimensions = ()
-  intent = inout
 [ gas_concs_lw ]
   standard_name = longwave_gas_volume_mixing_ratios_object_for_RRTMGP
   units = none

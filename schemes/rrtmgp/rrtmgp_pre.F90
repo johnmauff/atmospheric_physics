@@ -46,30 +46,28 @@ CONTAINS
 !> \section arg_table_rrtmgp_pre_timestep_init Argument Table
 !! \htmlinclude rrtmgp_pre_timestep_init.html
 !!
-  subroutine rrtmgp_pre_timestep_init(ncol, coszrs, nstep, dtime, iradsw, irad_always, offset, &
-                  idxday, nday, idxnite, nnite, errmsg, errflg)
+  subroutine rrtmgp_pre_timestep_init(nstep, dtime, iradsw, irad_always, trick_rrtmgp, &
+                  nlay, pverp, pint, offset, ltrick_rrtmgp, errmsg, errflg)
      use ccpp_kinds, only: kind_phys
-     real(kind_phys),       intent(in)  :: coszrs(:)     ! Cosine solar zenith angle
      integer,               intent(in)  :: nstep        ! Current timestep number
-     integer,               intent(in)  :: ncol         ! Number of horizontal columns
      real(kind_phys),       intent(in)  :: dtime        ! Timestep size
      integer,               intent(in)  :: iradsw       ! Freq. of shortwave radiation calc in time steps (positive) or hours (negative)
      integer,               intent(in)  :: irad_always  ! Number of time steps to execute radiation continuously
-     integer,               intent(out) :: nday         ! Number of daylight columns
-     integer,               intent(out) :: nnite        ! Number of nighttime columns
-     integer,               intent(out) :: idxday(:)    ! Indices of daylight columns
-     integer,               intent(out) :: idxnite(:)   ! Indices of nighttime columns
+     logical,               intent(in)  :: trick_rrtmgp ! Namelist flag: trick RRTMGP levels where needed and possible
+     integer,               intent(in)  :: nlay         ! Number of vertical layers used in radiation calculation
+     integer,               intent(in)  :: pverp        ! Number of vertical interfaces
+     real(kind_phys),       intent(in)  :: pint(:,:)    ! Air pressure at interfaces, all columns of the task [Pa]
      integer,               intent(out) :: offset       ! Offset for next SW radiation timestep
+     logical,               intent(out) :: ltrick_rrtmgp ! Trick RRTMGP levels this timestep
      integer,               intent(out) :: errflg
      character(len=*),      intent(out) :: errmsg
 
      logical :: dosw_next
      integer :: nstepsw_next, idx
-     integer :: nday_loc, nnite_loc   ! counts, computed on the device
-     ! column chunks of the device compaction: per-chunk counts, then offsets
-     integer, parameter :: chunk = 128
-     integer :: nchunk, ic, i0, i1, nd, nn, tmp
-     integer, allocatable :: chunk_day(:), chunk_nite(:)
+     real(kind_phys) :: pint_min1, pint_min2
+
+     ! Set before any return: rrtmgp_inputs_run reads it on every radiation step.
+     ltrick_rrtmgp = .false.
 
      ! Get timestep of next radiation calculation
      dosw_next = .false.
@@ -83,7 +81,117 @@ CONTAINS
            return
         end if
      end do
-     ! Gather night/day column indices.
+
+     !------------------------------------------------------------------------------
+     ! Whether it is necessary AND possible to 'trick' rrtmgp to violate its own
+     ! validity limits by hacking its vertical grid (used by rrtmgp_inputs_run).
+     ! Conditions:
+     !   1) top CAM interface (k=1) is above 1 Pa
+     !   2) next interface (k=2) is below 1 Pa
+     !   3) RRTMGP is asked to active over ALL CAM layers
+     !      (nlay=pverp, e.g., set by spec p_top_for_equil_rad=0.)
+     !   4) dycore is NOT MPAS (namelist default of trick_rrtmgp)
+     ! Decided once per timestep over all columns of the task, so the answer
+     ! does not depend on how the radiation run phase is split into column
+     ! blocks. Before column blocking it was the same reduction in
+     ! rrtmgp_inputs_run over the run phase's columns, i.e. all columns of the
+     ! task; pint is not changed between timestep_init and the radiation run
+     ! phase (dme_adjust, its only scheme writer, is disabled in every suite).
+     !------------------------------------------------------------------------------
+     if (trick_rrtmgp .and. (nlay==pverp)) then
+        ! minval(pint(:,1)) and minval(pint(:,2)), on the device (min is exact
+        ! in any order)
+        pint_min1 = huge(1._kind_phys)
+        pint_min2 = huge(1._kind_phys)
+        !$acc data copyin(pint)
+        !$acc wait
+        !$acc parallel loop default(present) reduction(min:pint_min1, pint_min2)
+        do idx = 1, size(pint, 1)
+           pint_min1 = min(pint_min1, pint(idx,1))
+           pint_min2 = min(pint_min2, pint(idx,2))
+        end do
+        !$acc end data
+        ! we can and need to trick rrtmgp
+        ltrick_rrtmgp = (pint_min1 < 1._kind_phys) .and. (pint_min2 > 1._kind_phys)
+     end if
+
+  end subroutine rrtmgp_pre_timestep_init
+
+!> \section arg_table_rrtmgp_pre_run Argument Table
+!! \htmlinclude rrtmgp_pre_run.html
+!!
+  subroutine rrtmgp_pre_run(nstep, dtime, iradsw, iradlw, irad_always, ncol, &
+                  coszrs, next_cday, nday, idxday, nnite, idxnite, nlay, nlwbands, nswbands, &
+                  spectralflux, nextsw_cday, dosw, dolw, dosw_heat, dolw_heat, fsw,  &
+                  fswc, flw, flwc, errmsg, errflg)
+     use ccpp_kinds,              only: kind_phys
+     use ccpp_fluxes,             only: ty_fluxes_broadband_ccpp
+     use ccpp_fluxes_byband,      only: ty_fluxes_byband_ccpp
+     ! Inputs
+     real(kind_phys),                  intent(in) :: next_cday     ! The calendar day of the next timestep
+     real(kind_phys),                  intent(in) :: dtime         ! Timestep size [s]
+     integer,                          intent(in) :: nstep         ! Timestep number
+     integer,                          intent(in) :: iradsw        ! Freq. of shortwave radiation calc in time steps (positive) or hours (negative)
+     integer,                          intent(in) :: iradlw        ! Freq. of longwave radiation calc in time steps (positive) or hours (negative)
+     integer,                          intent(in) :: irad_always   ! Number of time steps to execute radiation continuously
+     integer,                          intent(in) :: ncol          ! Number of columns
+     real(kind_phys),                  intent(in) :: coszrs(:)     ! Cosine solar zenith angle
+     integer,                          intent(in) :: nlay          ! Number of vertical layers
+     integer,                          intent(in) :: nlwbands      ! Number of longwave bands
+     integer,                          intent(in) :: nswbands      ! Number of shortwave bands
+     logical,                          intent(in) :: spectralflux  ! Flag to calculate fluxes (up and down) per band
+     ! Outputs
+     integer,                         intent(out) :: nday          ! Number of daylight columns
+     integer,                         intent(out) :: nnite         ! Number of nighttime columns
+     integer,                         intent(out) :: idxday(:)     ! Indices of daylight columns (1..ncol)
+     integer,                         intent(out) :: idxnite(:)    ! Indices of nighttime columns (1..ncol)
+     real(kind_phys),               intent(inout) :: nextsw_cday   ! The next calendar day during which calculation will be performed
+     class(ty_fluxes_broadband_ccpp), intent(out) :: fswc          ! Clear-sky shortwave flux object
+     class(ty_fluxes_byband_ccpp),    intent(out) :: fsw           ! All-sky shortwave flux object
+     class(ty_fluxes_broadband_ccpp), intent(out) :: flwc          ! Clear-sky longwave flux object
+     class(ty_fluxes_byband_ccpp),    intent(out) :: flw           ! All-sky longwave flux object
+     logical,                         intent(out) :: dosw          ! Flag to do shortwave calculation
+     logical,                         intent(out) :: dolw          ! Flag to do longwave calculation
+     logical,                         intent(out) :: dosw_heat     ! Flag to calculate net shortwave heating
+     logical,                         intent(out) :: dolw_heat     ! Flag to calculate net longwave heating
+     character(len=*),                intent(out) :: errmsg
+     integer,                         intent(out) :: errflg
+
+     ! Local variables
+     integer :: idx
+     integer :: nday_loc, nnite_loc   ! counts, computed on the device
+     ! column chunks of the device compaction: per-chunk counts, then offsets
+     integer, parameter :: chunk = 128
+     integer :: nchunk, ic, i0, i1, nd, nn, tmp
+     integer, allocatable :: chunk_day(:), chunk_nite(:)
+
+     ! Set error variables
+     errflg = 0
+     errmsg = ''
+
+     ! Determine if we're going to do longwave and/or shortwave this timestep
+     call radiation_do_ccpp('sw', nstep, iradsw, irad_always, dosw, errmsg, errflg)
+     if (errflg /= 0) then
+        return
+     end if
+     call radiation_do_ccpp('lw', nstep, iradlw, irad_always, dolw, errmsg, errflg)
+     if (errflg /= 0) then
+        return
+     end if
+
+     dosw_heat = (.not. dosw)
+     dolw_heat = (.not. dolw)
+
+     ! determine if next radiation time-step not equal to next time-step
+     if (nstep >= 1) then
+        if (next_cday /= nextsw_cday) nextsw_cday = -1._kind_phys
+     end if
+
+     ! Gather night/day column indices of the columns this call covers (one
+     ! column block, or all columns of the task): indices 1..ncol into this
+     ! call's columns, which every consumer indexes (horizontal_loop_extent
+     ! arrays). nday then sizes the SW flux objects below and the daylight
+     ! arrays the cap allocates after this call.
      ! OpenACC: the lists are in column order (running counts). On the device
      ! in three steps, the same lists as the host loop: (1) count the day and
      ! night columns of each chunk of columns, a thread per chunk; (2) turn the
@@ -150,71 +258,9 @@ CONTAINS
      nday = nday_loc
      nnite = nnite_loc
 
-  end subroutine rrtmgp_pre_timestep_init
-
-!> \section arg_table_rrtmgp_pre_run Argument Table
-!! \htmlinclude rrtmgp_pre_run.html
-!!
-  subroutine rrtmgp_pre_run(nstep, dtime, iradsw, iradlw, irad_always, ncol, &
-                  next_cday, nday, nnite, nlay, nlwbands, nswbands, &
-                  spectralflux, nextsw_cday, dosw, dolw, dosw_heat, dolw_heat, fsw,  &
-                  fswc, flw, flwc, errmsg, errflg)
-     use ccpp_kinds,              only: kind_phys
-     use ccpp_fluxes,             only: ty_fluxes_broadband_ccpp
-     use ccpp_fluxes_byband,      only: ty_fluxes_byband_ccpp
-     ! Inputs
-     real(kind_phys),                  intent(in) :: next_cday     ! The calendar day of the next timestep
-     real(kind_phys),                  intent(in) :: dtime         ! Timestep size [s]
-     integer,                          intent(in) :: nstep         ! Timestep number
-     integer,                          intent(in) :: iradsw        ! Freq. of shortwave radiation calc in time steps (positive) or hours (negative)
-     integer,                          intent(in) :: iradlw        ! Freq. of longwave radiation calc in time steps (positive) or hours (negative)
-     integer,                          intent(in) :: irad_always   ! Number of time steps to execute radiation continuously
-     integer,                          intent(in) :: ncol          ! Number of columns
-     integer,                          intent(in) :: nlay          ! Number of vertical layers
-     integer,                          intent(in) :: nlwbands      ! Number of longwave bands
-     integer,                          intent(in) :: nswbands      ! Number of shortwave bands
-     integer,                          intent(in) :: nday          ! Number of daylight columns
-     integer,                          intent(in) :: nnite         ! Number of nighttime columns
-     logical,                          intent(in) :: spectralflux  ! Flag to calculate fluxes (up and down) per band
-     ! Outputs
-     real(kind_phys),               intent(inout) :: nextsw_cday   ! The next calendar day during which calculation will be performed
-     class(ty_fluxes_broadband_ccpp), intent(out) :: fswc          ! Clear-sky shortwave flux object
-     class(ty_fluxes_byband_ccpp),    intent(out) :: fsw           ! All-sky shortwave flux object
-     class(ty_fluxes_broadband_ccpp), intent(out) :: flwc          ! Clear-sky longwave flux object
-     class(ty_fluxes_byband_ccpp),    intent(out) :: flw           ! All-sky longwave flux object
-     logical,                         intent(out) :: dosw          ! Flag to do shortwave calculation
-     logical,                         intent(out) :: dolw          ! Flag to do longwave calculation
-     logical,                         intent(out) :: dosw_heat     ! Flag to calculate net shortwave heating
-     logical,                         intent(out) :: dolw_heat     ! Flag to calculate net longwave heating
-     character(len=*),                intent(out) :: errmsg
-     integer,                         intent(out) :: errflg
-
-     ! Local variables
-     integer :: idx
-
-     ! Set error variables
-     errflg = 0
-     errmsg = ''
-
-     ! Determine if we're going to do longwave and/or shortwave this timestep
-     call radiation_do_ccpp('sw', nstep, iradsw, irad_always, dosw, errmsg, errflg)
-     if (errflg /= 0) then
-        return
-     end if
-     call radiation_do_ccpp('lw', nstep, iradlw, irad_always, dolw, errmsg, errflg)
-     if (errflg /= 0) then
-        return
-     end if
-
-     dosw_heat = (.not. dosw)
-     dolw_heat = (.not. dolw)
-
-     ! determine if next radiation time-step not equal to next time-step
-     if (nstep >= 1) then
-        if (next_cday /= nextsw_cday) nextsw_cday = -1._kind_phys
-     end if
-
      ! Allocate the flux arrays and init to zero.
+     ! A block can be all night (nday = 0): the zero-size SW flux arrays are
+     ! not made device data (reset_broadband_components, reset_fluxes_byband).
      call initialize_rrtmgp_fluxes_byband(nday, nlay+1, nswbands, nswbands, spectralflux, fsw, errmsg, errflg, do_direct=.true.)
      if (errflg /= 0) then
         return
