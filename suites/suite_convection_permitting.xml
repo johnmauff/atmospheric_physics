@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
 <suite name="convection_permitting" version="1.0">
-  <group name="physics_before_coupler">
+  <group name="physics_before_radiation">
     <!-- Prepare input needed by the suite -->
     <scheme>prescribe_radiative_gas_concentrations</scheme>
     <scheme>to_be_ccppized_temporary</scheme>
@@ -45,7 +45,10 @@
     <scheme>cldfra_xu_randall</scheme>
     <scheme>cldfra_xu_randall_diagnostics</scheme>
 
-    <!-- Begin section RRTMGP radiation scheme -->
+  </group>
+  <!-- RRTMGP radiation: the host calls this group once per block of
+       columns (rad_block_size), so every scheme here must be column-local. -->
+  <group name="radiation">
     <scheme>rrtmgp_pre</scheme>
 
     <!-- Bulk aerosols only (BAM): the tables (init only) are sized, then filled,
@@ -103,7 +106,8 @@
     <!-- Convert results to air potential temperature tendency -->
     <scheme>lw_heating_rate_to_air_potential_temperature_tendency</scheme>
     <scheme>sw_heating_rate_to_air_potential_temperature_tendency</scheme>
-    <!-- End section RRTMGP radiation scheme -->
+  </group>
+  <group name="physics_before_coupler">
 
     <!-- MYNN surface layer scheme -->
     <scheme>sf_mynn_compat_pre</scheme>
