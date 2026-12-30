@@ -14,7 +14,7 @@
       Vertical Diffusion      HB
       Gravity Wave Drag       Orographic
   -->
-  <group name="physics_before_coupler">
+  <group name="physics_before_radiation">
     <!-- Helper schemes to read all possible constituents from file and/or namelist -->
     <scheme>to_be_ccppized_temporary</scheme>
     <scheme>wv_saturation</scheme>
@@ -267,6 +267,12 @@
          effective radii -->
     <scheme>rk_stratiform_pumas_optics_inputs</scheme>
 
+  </group>
+
+  <!-- Radiation: the host calls this group once per block of rad_block_size
+       columns (phys_comp.F90 phys_run1; default one block of all columns).
+       Every scheme here must be column-local. -->
+  <group name="radiation">
     <!-- Run rrtmgp pre-interstitial first to get night column information
          for aerosol_optics_diagnostics. -->
     <scheme>rrtmgp_pre</scheme>
@@ -330,6 +336,9 @@
     <scheme>apply_heating_rate</scheme>
     <scheme>geopotential_temp</scheme>
     <!-- end Radiation (RRTMGP) -->
+  </group>
+
+  <group name="physics_before_coupler">
 
     <!-- Find tropopause -->
     <!-- Tropopause find has to make history output at the end of convective adjustment -->
