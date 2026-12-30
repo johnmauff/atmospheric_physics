@@ -259,12 +259,6 @@
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
-[ p ]
-  standard_name = vertical_moist_pressure_coordinates_for_vertical_diffusion
-  units = none
-  type = coords1d
-  dimensions = ()
-  intent = in
 [ rhoi ]
   standard_name = air_density_at_interfaces_for_vertical_diffusion
   units = kg m-3

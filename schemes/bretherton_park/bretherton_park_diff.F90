@@ -145,7 +145,7 @@ contains
              t, tint, &
              qv, ql, qi, &
              s, &
-             p, rhoi, dpidz_sq, &
+             rhoi, dpidz_sq, &
              cldn, &
              z, zi, &
              pmid, pint, &
@@ -185,7 +185,6 @@ contains
     use atmos_phys_pbl_utils, only: calc_eddy_flux_coefficient, calc_ideal_gas_rrho, calc_friction_velocity
 
     ! to-be-ccppized dependency:
-    use coords_1d, only: coords1d
     use wv_saturation, only: qsat
 
     ! Driver routines for UW PBL scheme.
@@ -225,7 +224,6 @@ contains
     real(kind_phys), intent(in)    :: ql(:, :)            ! Liquid water mixing ratio [kg kg-1]
     real(kind_phys), intent(in)    :: qi(:, :)            ! Ice mixing ratio [kg kg-1]
     real(kind_phys), intent(in)    :: s(:, :)             ! Dry static energy [J kg-1]
-    type(coords1d),  intent(in)    :: p                   ! Pressure coordinates for solver [Pa]
     real(kind_phys), intent(in)    :: rhoi(:, :)          ! Density at interfaces [kg m-3]
     real(kind_phys), intent(in)    :: dpidz_sq(:, :)      ! Square of derivative of pressure with height (moist) [kg2 m-4 s-4], interfaces
     real(kind_phys), intent(in)    :: cldn(:, :)          ! Stratiform cloud fraction [fraction]

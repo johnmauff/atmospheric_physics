@@ -24,10 +24,8 @@
     <!-- stub: Beljaars is zero (not enabled for CAM5/not implemented) -->
     <scheme>beljaars_zero_stub</scheme>
 
-    <!-- vdiff pre-interstitial 0: potential temperature, and the p coords1d
-         read by bretherton_park_diff. -->
+    <!-- vdiff pre-interstitial 0: potential temperature -->
     <scheme>vertical_diffusion_prepare_inputs</scheme>
-    <scheme>vertical_diffusion_pressure_coordinates</scheme>
 
     <!-- vdiff pre-interstitial 1: copy surface fluxes from coupler (cam_in)
          wsx and wsy from coupler are needed for implicit surface stress
