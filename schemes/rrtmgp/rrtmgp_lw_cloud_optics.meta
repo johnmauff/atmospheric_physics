@@ -2,6 +2,7 @@
   name = rrtmgp_lw_cloud_optics
   type = scheme
   dependencies = utils/radiation_utils.F90
+  dependencies = utils/rrtmgp_free_objects.F90
   dependencies = ../../phys_utils/atmos_phys_interp_utils.F90
   # Host model must choose the appropriate module to build
   # IF CPUS:
@@ -204,7 +205,7 @@
   units = none
   type = ty_optical_props_1scl_ccpp
   dimensions = ()
-  intent = out
+  intent = inout
 [ cld_lw_abs ]
   standard_name = in_cloud_longwave_liquid_plus_ice_optical_depth
   units = 1

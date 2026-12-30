@@ -42,30 +42,6 @@
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent,vertical_layer_dimension)
   intent = in
-[ atm_optics_lw ]
-  standard_name = longwave_atmosphere_optical_properties_object_for_RRTMGP
-  units = none
-  type = ty_optical_props_1scl_ccpp
-  dimensions = ()
-  intent = inout
-[ sources_lw ]
-  standard_name = longwave_planck_sources_object_for_RRTMGP
-  units = none
-  type = ty_source_func_lw_ccpp
-  dimensions = ()
-  intent = inout
-[ cloud_lw ]
-  standard_name = longwave_cloud_optical_properties_object_for_RRTMGP
-  units = none
-  type = ty_optical_props_1scl_ccpp
-  dimensions = ()
-  intent = inout
-[ aer_lw ]
-  standard_name = longwave_aerosol_optical_properties_object_for_RRTMGP
-  units = none
-  type = ty_optical_props_1scl_ccpp
-  dimensions = ()
-  intent = inout
 [ flw ]
   standard_name = longwave_all_sky_flux_object_for_RRTMGP
   units = none
@@ -102,12 +78,6 @@
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent)
   intent = out
-[ gas_concs_lw ]
-  standard_name = longwave_gas_volume_mixing_ratios_object_for_RRTMGP
-  units = none
-  type = ty_gas_concs_ccpp
-  dimensions = ()
-  intent = inout
 [ errmsg ]
   standard_name = ccpp_error_message
   long_name = Error message for error handling in CCPP

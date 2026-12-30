@@ -3,8 +3,17 @@
 
 !> Free the RRTMGP objects of one radiation call: their OpenACC device
 !> copies first, then the host memory. Used by rrtmgp_sw_post (shortwave
-!> objects, right after the shortwave subcycle) and rrtmgp_post (longwave
+!> objects, right after the shortwave subcycle) and rrtmgp_post (flux
 !> objects). Moved here from rrtmgp_post unchanged.
+!>
+!> The longwave optics, sources and gas concentrations are kept from one
+!> radiation call to the next (column blocks of one size, then the next
+!> radiation step): the schemes that set them up ask keep_or_free_* /
+!> keep_or_reset_gas_concs whether the object already has the call's shape,
+!> and only otherwise free it and allocate it again. This saves the per-call
+!> allocation, the OpenACC device creation and deletion and their pointer
+!> attach/detach. The keeper sets every value again each call (zero_array,
+!> set_vmr), so answers do not depend on it.
 module rrtmgp_free_objects
 
   implicit none
@@ -15,6 +24,9 @@ module rrtmgp_free_objects
   public :: free_sources_lw
   public :: free_fluxes_broadband
   public :: free_fluxes_byband
+  public :: keep_or_free_optics_lw
+  public :: keep_or_free_sources_lw
+  public :: keep_or_reset_gas_concs
 
 contains
 
@@ -180,6 +192,82 @@ subroutine free_fluxes_byband(fluxes)
    end if
 
 end subroutine free_fluxes_byband
+
+!=========================================================================================
+
+subroutine keep_or_free_optics_lw(optics, ncol, nlay, keep, errmsg, errflg)
+   use ccpp_optical_props,      only: ty_optical_props_1scl_ccpp
+
+   ! keep: optics is allocated with ncol columns and nlay layers (its device
+   ! copy exists), so the caller can reuse it. Otherwise it is freed (if
+   ! allocated) and the caller allocates it again.
+
+   type(ty_optical_props_1scl_ccpp), intent(inout) :: optics
+   integer,                          intent(in)    :: ncol
+   integer,                          intent(in)    :: nlay
+   logical,                          intent(out)   :: keep
+   character(len=*),                 intent(out)   :: errmsg
+   integer,                          intent(out)   :: errflg
+
+   errmsg = ''
+   errflg = 0
+   keep = .false.
+   if (allocated(optics%optical_props%tau)) then
+      keep = size(optics%optical_props%tau, 1) == ncol .and. &
+             size(optics%optical_props%tau, 2) == nlay
+      if (.not. keep) then
+         call free_optics_lw(optics, errmsg, errflg)
+      end if
+   end if
+
+end subroutine keep_or_free_optics_lw
+
+!=========================================================================================
+
+subroutine keep_or_free_sources_lw(sources, ncol, nlay, keep)
+   use ccpp_source_functions,   only: ty_source_func_lw_ccpp
+
+   ! As keep_or_free_optics_lw, for the longwave sources.
+
+   type(ty_source_func_lw_ccpp), intent(inout) :: sources
+   integer,                      intent(in)    :: ncol
+   integer,                      intent(in)    :: nlay
+   logical,                      intent(out)   :: keep
+
+   keep = .false.
+   if (allocated(sources%sources%lay_source)) then
+      keep = size(sources%sources%lay_source, 1) == ncol .and. &
+             size(sources%sources%lay_source, 2) == nlay
+      if (.not. keep) then
+         call free_sources_lw(sources)
+      end if
+   end if
+
+end subroutine keep_or_free_sources_lw
+
+!=========================================================================================
+
+subroutine keep_or_reset_gas_concs(gas_concs, ncol, keep)
+   use ccpp_gas_concentrations, only: ty_gas_concs_ccpp
+
+   ! keep: gas_concs is initialized and its 2-D concentrations (if any were
+   ! set) have ncol columns. set_vmr then overwrites each gas in place,
+   ! keeping its device array. Otherwise it is reset (if initialized) and
+   ! the caller initializes it again.
+
+   type(ty_gas_concs_ccpp), intent(inout) :: gas_concs
+   integer,                 intent(in)    :: ncol
+   logical,                 intent(out)   :: keep
+
+   keep = .false.
+   if (allocated(gas_concs%gas_concs%gas_names)) then
+      keep = gas_concs%get_ncol() == 0 .or. gas_concs%get_ncol() == ncol
+      if (.not. keep) then
+         call gas_concs%reset()
+      end if
+   end if
+
+end subroutine keep_or_reset_gas_concs
 
 !=========================================================================================
 

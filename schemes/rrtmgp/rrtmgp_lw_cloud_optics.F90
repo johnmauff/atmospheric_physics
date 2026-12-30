@@ -53,6 +53,7 @@ contains
     use ccpp_optical_props,        only: ty_optical_props_1scl_ccpp
     use ccpp_kinds,                only: kind_phys
     use mo_rte_util_array,         only: zero_array
+    use rrtmgp_free_objects,       only: keep_or_free_optics_lw
     use rrtmgp_cloud_optics_setup, only: g_mu, g_lambda, nmu, nlambda, g_d_eff, n_g_d
     use rrtmgp_cloud_optics_setup, only: abs_lw_liq, abs_lw_ice
     use rrtmgp_cloud_optics_setup, only: liq_cld_optics, ice_cld_optics
@@ -87,7 +88,7 @@ contains
     class(ty_gas_optics_rrtmgp_ccpp),  intent(in) :: kdist_lw         ! Longwave gas optics object
 
     ! Outputs
-    type(ty_optical_props_1scl_ccpp),  intent(out) :: cloud_lw        ! Longwave cloud optics object
+    type(ty_optical_props_1scl_ccpp),  intent(inout) :: cloud_lw        ! Longwave cloud optics object
     real(kind_phys), dimension(:,:,:), intent(inout) :: cld_lw_abs      ! Cloud absorption optics depth (LW)
     real(kind_phys), dimension(:,:,:), intent(inout) :: snow_lw_abs     ! Snow absorption optics depth (LW)
     real(kind_phys), dimension(:,:,:), intent(inout) :: grau_lw_abs     ! Graupel absorption optics depth (LW)
@@ -97,6 +98,7 @@ contains
 
     ! Local variables
     integer :: idx, kdx, lwband
+    logical :: keep    ! cloud_lw kept from the previous call
 
     ! cloud radiative parameters are "in cloud" not "in cell"
     real(kind_phys) :: liq_lw_abs(nlwbands, ncol, pver)   ! liquid absorption optics depth (LW)
@@ -243,16 +245,24 @@ contains
        return
     end if
 
-    errmsg =cloud_lw%optical_props%alloc_1scl(ncol, nlay, kdist_lw%gas_props)
-    if (len_trim(errmsg) > 0) then
-       errflg = 1
+    ! cloud_lw is kept from the previous radiation call when it had the same
+    ! number of columns (rrtmgp_free_objects); only then is it allocated and
+    ! its device copy created, deleted when its shape changes.
+    call keep_or_free_optics_lw(cloud_lw, ncol, nlay, keep, errmsg, errflg)
+    if (errflg /= 0) then
        return
     end if
-    ! Keep tau on the device for the whole radiation call: created here,
-    ! deleted in rrtmgp_post (rrtmgp-rte-object-residency). Defined at
-    ! return; rrtmgp_lw_mcica_subcol_gen fills it.
-    !$acc enter data copyin(cloud_lw%optical_props)
-    !$acc enter data create(cloud_lw%optical_props%tau)
+    if (.not. keep) then
+       errmsg =cloud_lw%optical_props%alloc_1scl(ncol, nlay, kdist_lw%gas_props)
+       if (len_trim(errmsg) > 0) then
+          errflg = 1
+          return
+       end if
+       !$acc enter data copyin(cloud_lw%optical_props)
+       !$acc enter data create(cloud_lw%optical_props%tau)
+    end if
+    ! Defined at return (a kept object holds the previous call's values);
+    ! rrtmgp_lw_mcica_subcol_gen fills it.
     call zero_array(ncol, nlay, cloud_lw%optical_props%get_ngpt(), cloud_lw%optical_props%tau)
 
   end subroutine rrtmgp_lw_cloud_optics_run

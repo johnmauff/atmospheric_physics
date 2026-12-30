@@ -1,6 +1,7 @@
 [ccpp-table-properties]
   name = rrtmgp_inputs
   type = scheme
+  dependencies = utils/rrtmgp_free_objects.F90
 
 [ccpp-arg-table]
   name  = rrtmgp_inputs_init
@@ -22,6 +23,36 @@
   units = K
   type = real | kind = kind_phys
   dimensions = (horizontal_dimension)
+  intent = out
+[ gas_concs_lw ]
+  standard_name = longwave_gas_volume_mixing_ratios_object_for_RRTMGP
+  units = none
+  type = ty_gas_concs_ccpp
+  dimensions = ()
+  intent = out
+[ atm_optics_lw ]
+  standard_name = longwave_atmosphere_optical_properties_object_for_RRTMGP
+  units = none
+  type = ty_optical_props_1scl_ccpp
+  dimensions = ()
+  intent = out
+[ aer_lw ]
+  standard_name = longwave_aerosol_optical_properties_object_for_RRTMGP
+  units = none
+  type = ty_optical_props_1scl_ccpp
+  dimensions = ()
+  intent = out
+[ cloud_lw ]
+  standard_name = longwave_cloud_optical_properties_object_for_RRTMGP
+  units = none
+  type = ty_optical_props_1scl_ccpp
+  dimensions = ()
+  intent = out
+[ sources_lw ]
+  standard_name = longwave_planck_sources_object_for_RRTMGP
+  units = none
+  type = ty_source_func_lw_ccpp
+  dimensions = ()
   intent = out
 [ errmsg ]
   standard_name = ccpp_error_message
@@ -316,25 +347,25 @@
   units = none
   type = ty_gas_concs_ccpp
   dimensions = ()
-  intent = out
+  intent = inout
 [ aer_lw ]
   standard_name = longwave_aerosol_optical_properties_object_for_RRTMGP
   units = none
   type = ty_optical_props_1scl_ccpp
   dimensions = ()
-  intent = out
+  intent = inout
 [ atm_optics_lw ]
   standard_name = longwave_atmosphere_optical_properties_object_for_RRTMGP
   units = none
   type = ty_optical_props_1scl_ccpp
   dimensions = ()
-  intent = out
+  intent = inout
 [ sources_lw ]
   standard_name = longwave_planck_sources_object_for_RRTMGP
   units = none
   type = ty_source_func_lw_ccpp
   dimensions = ()
-  intent = out
+  intent = inout
 [ aer_sw ]
   standard_name = shortwave_aerosol_optical_properties_object_for_RRTMGP
   units = none

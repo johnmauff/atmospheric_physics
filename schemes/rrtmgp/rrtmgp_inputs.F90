@@ -9,14 +9,26 @@ module rrtmgp_inputs
 
 !> \section arg_table_rrtmgp_inputs_init Argument Table
 !! \htmlinclude rrtmgp_inputs_init.html
-subroutine rrtmgp_inputs_init(emis_sfc, cldfprime, t_sfc, errmsg, errflg)
+subroutine rrtmgp_inputs_init(emis_sfc, cldfprime, t_sfc, gas_concs_lw, atm_optics_lw, &
+                              aer_lw, cloud_lw, sources_lw, errmsg, errflg)
    use ccpp_kinds, only: kind_phys
+   use ccpp_gas_concentrations, only: ty_gas_concs_ccpp
+   use ccpp_optical_props,      only: ty_optical_props_1scl_ccpp
+   use ccpp_source_functions,   only: ty_source_func_lw_ccpp
    ! Outputs the run phase leaves unchanged on timesteps without radiation: they are inout
    ! there, so they keep the last radiation step's values. This init phase gives them
    ! their first (never used) values; the first timestep always does radiation.
    real(kind_phys), intent(out) :: emis_sfc(:,:)
    real(kind_phys), intent(out) :: cldfprime(:,:)
    real(kind_phys), intent(out) :: t_sfc(:)
+   ! The longwave RRTMGP objects are kept from one radiation call to the next
+   ! (rrtmgp_free_objects); the run phases take them inout. Here they start
+   ! unallocated: the first radiation call allocates them.
+   type(ty_gas_concs_ccpp),          intent(out) :: gas_concs_lw
+   type(ty_optical_props_1scl_ccpp), intent(out) :: atm_optics_lw
+   type(ty_optical_props_1scl_ccpp), intent(out) :: aer_lw
+   type(ty_optical_props_1scl_ccpp), intent(out) :: cloud_lw
+   type(ty_source_func_lw_ccpp),     intent(out) :: sources_lw
    character(len=*), intent(out) :: errmsg
    integer, intent(out) :: errflg
 
@@ -48,6 +60,8 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, ltrick_rrtmgp,   &
      use ccpp_source_functions,   only: ty_source_func_lw_ccpp
      use atmos_phys_rad_utils,    only: is_visible
      use mo_rte_util_array,       only: zero_array
+     use rrtmgp_free_objects,     only: keep_or_free_optics_lw, keep_or_free_sources_lw, &
+                                        keep_or_reset_gas_concs
 
      ! Inputs
      logical,                              intent(in) :: graupel_in_rad        ! Flag to include graupel in radiation calculation
@@ -97,10 +111,10 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, ltrick_rrtmgp,   &
 
      real(kind_phys), dimension(:),        intent(inout) :: t_sfc                ! Surface temperature (K)
      real(kind_phys), dimension(:),        intent(out) :: coszrs_day           ! Cosine of solar zenith angle for daylight columns (radians)
-     type(ty_gas_concs_ccpp),              intent(out) :: gas_concs_lw         ! Gas concentrations object for longwave radiation
-     type(ty_optical_props_1scl_ccpp),     intent(out) :: atm_optics_lw        ! Atmosphere optical properties object for longwave radiation
-     type(ty_optical_props_1scl_ccpp),     intent(out) :: aer_lw               ! Aerosol optical properties object for longwave radiation
-     type(ty_source_func_lw_ccpp),         intent(out) :: sources_lw           ! Longwave sources object for longwave radiation
+     type(ty_gas_concs_ccpp),              intent(inout) :: gas_concs_lw         ! Gas concentrations object for longwave radiation
+     type(ty_optical_props_1scl_ccpp),     intent(inout) :: atm_optics_lw        ! Atmosphere optical properties object for longwave radiation
+     type(ty_optical_props_1scl_ccpp),     intent(inout) :: aer_lw               ! Aerosol optical properties object for longwave radiation
+     type(ty_source_func_lw_ccpp),         intent(inout) :: sources_lw           ! Longwave sources object for longwave radiation
      type(ty_gas_concs_ccpp),              intent(out) :: gas_concs_sw         ! Gas concentrations object for shortwave radiation
      type(ty_optical_props_2str_ccpp),     intent(out) :: atm_optics_sw        ! Atmosphere optical properties object for shortwave radiation
      type(ty_optical_props_2str_ccpp),     intent(out) :: aer_sw               ! Aerosol optical properties object for shortwave radiation
@@ -113,6 +127,7 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, ltrick_rrtmgp,   &
      integer :: idx, kdx, iband, ngpt
      integer :: band_kind(nswbands)  ! 1: visible, 2: near-infrared, 3: straddles both
      logical :: all_layers
+     logical :: keep                 ! longwave object kept from the previous call
 
      ! Set error variables
      errmsg = ''
@@ -391,53 +406,78 @@ subroutine rrtmgp_inputs_run(dosw, dolw, do_snow, do_graupel, ltrick_rrtmgp,   &
      end if
 
      if (dolw) then
+        ! The longwave objects are kept from the previous radiation call when
+        ! it had the same number of columns (rrtmgp_free_objects): only the
+        ! first column block of a size allocates them and creates their
+        ! device copies. Every value is set again below or by the schemes.
         ! Initialize object for gas concentrations
-        errmsg = gas_concs_lw%init(gaslist_lc)
-        if (len_trim(errmsg) > 0) then
-           errflg = 1
-           return
+        call keep_or_reset_gas_concs(gas_concs_lw, ncol, keep)
+        if (.not. keep) then
+           errmsg = gas_concs_lw%init(gaslist_lc)
+           if (len_trim(errmsg) > 0) then
+              errflg = 1
+              return
+           end if
         end if
 
         ! Initialize object for combined gas + aerosol + cloud optics.
-        errmsg = atm_optics_lw%optical_props%alloc_1scl(ncol, nlay, kdist_lw%gas_props)
-        if (len_trim(errmsg) > 0) then
-           errflg = 1
+        call keep_or_free_optics_lw(atm_optics_lw, ncol, nlay, keep, errmsg, errflg)
+        if (errflg /= 0) then
            return
         end if
-        ! Keep the g-point arrays on the device for the whole radiation call:
-        ! created here, deleted in rrtmgp_post (rrtmgp-rte-object-residency)
-        !$acc enter data copyin(atm_optics_lw%optical_props)
-        !$acc enter data create(atm_optics_lw%optical_props%tau)
-        ! Allocation leaves the values undefined; define them (on the device)
+        if (.not. keep) then
+           errmsg = atm_optics_lw%optical_props%alloc_1scl(ncol, nlay, kdist_lw%gas_props)
+           if (len_trim(errmsg) > 0) then
+              errflg = 1
+              return
+           end if
+           ! Keep the g-point arrays on the device while the object is kept:
+           ! created here, deleted when its shape changes (keep_or_free_optics_lw)
+           !$acc enter data copyin(atm_optics_lw%optical_props)
+           !$acc enter data create(atm_optics_lw%optical_props%tau)
+        end if
+        ! Allocation leaves the values undefined, and a kept object holds the
+        ! previous call's; define them (on the device)
         ngpt = atm_optics_lw%optical_props%get_ngpt()
         call zero_array(ncol, nlay, ngpt, atm_optics_lw%optical_props%tau)
 
         ! Initialize object for LW aerosol optics.
-        errmsg = aer_lw%optical_props%alloc_1scl(ncol, nlay, kdist_lw%gas_props%get_band_lims_wavenumber())
-        if (len_trim(errmsg) > 0) then
-           errflg = 1
+        call keep_or_free_optics_lw(aer_lw, ncol, nlay, keep, errmsg, errflg)
+        if (errflg /= 0) then
            return
         end if
-        ! Keep the g-point arrays on the device for the whole radiation call:
-        ! created here, deleted in rrtmgp_post (rrtmgp-rte-object-residency)
-        !$acc enter data copyin(aer_lw%optical_props)
-        !$acc enter data create(aer_lw%optical_props%tau)
-        ! Allocation leaves the values undefined; define them (on the device)
+        if (.not. keep) then
+           errmsg = aer_lw%optical_props%alloc_1scl(ncol, nlay, kdist_lw%gas_props%get_band_lims_wavenumber())
+           if (len_trim(errmsg) > 0) then
+              errflg = 1
+              return
+           end if
+           ! Keep the g-point arrays on the device while the object is kept:
+           ! created here, deleted when its shape changes (keep_or_free_optics_lw)
+           !$acc enter data copyin(aer_lw%optical_props)
+           !$acc enter data create(aer_lw%optical_props%tau)
+        end if
+        ! Allocation leaves the values undefined, and a kept object holds the
+        ! previous call's; define them (on the device)
         ngpt = aer_lw%optical_props%get_ngpt()
         call zero_array(ncol, nlay, ngpt, aer_lw%optical_props%tau)
 
         ! Initialize object for Planck sources.
-        errmsg = sources_lw%sources%alloc(ncol, nlay, kdist_lw%gas_props)
-        if (len_trim(errmsg) > 0) then
-           errflg = 1
-           return
+        call keep_or_free_sources_lw(sources_lw, ncol, nlay, keep)
+        if (.not. keep) then
+           errmsg = sources_lw%sources%alloc(ncol, nlay, kdist_lw%gas_props)
+           if (len_trim(errmsg) > 0) then
+              errflg = 1
+              return
+           end if
+           ! Keep the source arrays on the device while the object is kept:
+           ! created here, deleted when its shape changes (keep_or_free_sources_lw)
+           !$acc enter data copyin(sources_lw%sources)
+           !$acc enter data create(sources_lw%sources%lay_source, sources_lw%sources%lev_source, &
+           !$acc                   sources_lw%sources%sfc_source, sources_lw%sources%sfc_source_Jac)
         end if
-        ! Keep the source arrays on the device for the whole radiation call:
-        ! created here, deleted in rrtmgp_post (rrtmgp-rte-object-residency)
-        !$acc enter data copyin(sources_lw%sources)
-        !$acc enter data create(sources_lw%sources%lay_source, sources_lw%sources%lev_source, &
-        !$acc                   sources_lw%sources%sfc_source, sources_lw%sources%sfc_source_Jac)
-        ! Allocation leaves the values undefined; define them (on the device)
+        ! Allocation leaves the values undefined, and a kept object holds the
+        ! previous call's; define them (on the device)
         ngpt = sources_lw%sources%get_ngpt()
         call zero_array(ncol, nlay,   ngpt, sources_lw%sources%lay_source)
         call zero_array(ncol, nlay+1, ngpt, sources_lw%sources%lev_source)

@@ -10,35 +10,25 @@ contains
 !! \htmlinclude rrtmgp_post_run.html
 !!
 subroutine rrtmgp_post_run(nlay, dolw, qrs_prime, qrl_prime, fsns, pdel,  &
-                  atm_optics_lw, sources_lw, cloud_lw, aer_lw, flw, flwc, flwds, qrs, qrl, &
-                  netsw, gas_concs_lw, errmsg, errflg)
+                  flw, flwc, flwds, qrs, qrl, netsw, errmsg, errflg)
    use ccpp_kinds,             only: kind_phys
-   use ccpp_optical_props,     only: ty_optical_props_1scl_ccpp
-   use ccpp_source_functions,  only: ty_source_func_lw_ccpp
    use ccpp_fluxes,            only: ty_fluxes_broadband_ccpp
    use ccpp_fluxes_byband,     only: ty_fluxes_byband_ccpp
-   use ccpp_gas_concentrations, only: ty_gas_concs_ccpp
    use mo_rte_kind,            only: wl
    use mo_rte_config,          only: rte_config_checks
-   use rrtmgp_free_objects,    only: free_optics_lw, free_sources_lw, &
-                                     free_fluxes_broadband, free_fluxes_byband
+   use rrtmgp_free_objects,    only: free_fluxes_broadband, free_fluxes_byband
    integer,                          intent(in)    :: nlay           ! Number of layers in radiation calculation
    logical,                          intent(in)    :: dolw           ! Flag for whether to perform longwave calculation
    real(kind_phys), dimension(:,:),  intent(in)    :: pdel           ! Layer thickness [Pa]
    real(kind_phys), dimension(:),    intent(in)    :: fsns           ! Surface net shortwave flux [W m-2]
    real(kind_phys), dimension(:,:),  intent(in)    :: qrs_prime      ! Shortwave heating rate [J kg-1 s-1]
    real(kind_phys), dimension(:,:),  intent(in)    :: qrl_prime      ! Longwave heating rate [J kg-1 s-1]
-   type(ty_optical_props_1scl_ccpp), intent(inout) :: atm_optics_lw  ! Atmosphere optical properties object (longwave)
-   type(ty_optical_props_1scl_ccpp), intent(inout) :: aer_lw         ! Aerosol optical properties object (longwave)
-   type(ty_optical_props_1scl_ccpp), intent(inout) :: cloud_lw       ! Cloud optical properties object (longwave)
    type(ty_fluxes_broadband_ccpp),   intent(inout) :: flwc           ! Longwave clear-sky flux object
    type(ty_fluxes_byband_ccpp),      intent(inout) :: flw            ! Longwave all-sky flux object
-   type(ty_source_func_lw_ccpp),     intent(inout) :: sources_lw     ! Longwave sources object
    real(kind_phys), dimension(:,:),  intent(out)   :: qrs            ! Shortwave heating rate adjusted by air pressure thickness [J Pa kg-1 s-1]
    real(kind_phys), dimension(:,:),  intent(out)   :: qrl            ! Longwave heating rate adjusted by air pressure thickness [J Pa kg-1 s-1]
    real(kind_phys), dimension(:),    intent(out)   :: netsw          ! Net shortwave flux to be sent to coupler [W m-2]
    real(kind_phys), dimension(:),    intent(inout) :: flwds          ! Down longwave flux at surface [W m-2]
-   type(ty_gas_concs_ccpp),          intent(inout) :: gas_concs_lw   ! Gas concentrations object (longwave)
    character(len=*),                 intent(out)   :: errmsg
    integer,                          intent(out)   :: errflg
 
@@ -89,26 +79,12 @@ subroutine rrtmgp_post_run(nlay, dolw, qrs_prime, qrl_prime, fsns, pdel,  &
    end if
 
    ! The shortwave objects are freed by rrtmgp_sw_post, right after the
-   ! shortwave subcycle, so they are not held during the longwave.
-   call free_sources_lw(sources_lw)
-   call free_optics_lw(atm_optics_lw, errmsg, errflg)
-   if (errflg /= 0) then
-      return
-   end if
-   call free_optics_lw(cloud_lw, errmsg, errflg)
-   if (errflg /= 0) then
-      return
-   end if
-   call free_optics_lw(aer_lw, errmsg, errflg)
-   if (errflg /= 0) then
-      return
-   end if
+   ! shortwave subcycle, so they are not held during the longwave. The
+   ! longwave optics, sources and gas concentrations are kept for the next
+   ! radiation call (rrtmgp_inputs, rrtmgp_lw_cloud_optics; freed there when
+   ! the number of columns changes).
    call free_fluxes_byband(flw)
    call free_fluxes_broadband(flwc)
-   ! Free the gas concentrations here, like the other objects: rrtmgp_inputs
-   ! takes them intent(out), and the compiler's deallocation on entry need not
-   ! run RRTMGP's finalizer, leaving their OpenACC device copies behind.
-   call gas_concs_lw%reset()
 
 end subroutine rrtmgp_post_run
 

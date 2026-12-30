@@ -266,7 +266,7 @@ contains
       !$acc              idxnite, dustaod, sulfaod, bcaod, pomaod, soaaod,      &
       !$acc              ssltaod, aodabsbc, burdendust, burdenso4, burdenbc,    &
       !$acc              burdenpom, burdensoa, burdenseasalt, ssavis, aodvis,   &
-      !$acc              odv_col_aod, pdeldry, constituents)                    &
+      !$acc              pdeldry, constituents)                                 &
       !$acc      create(aodvis_l, aoduv, aodnir, aodabs, aodtot, ssavis_l,      &
       !$acc             aodvisst, aoduvst, aodnirst, mass, air_density,         &
       !$acc             extinct, extinctuv, extinctnir, absorb, totabslw,       &
@@ -479,18 +479,27 @@ contains
       call history_out_field('AEROD_v',  aodvis_l)
       call history_out_field('AODvstrt', aodvisst)
 
-      ! Per-aerosol visible OD (ODV_<name>), day-only with fillvalue
-      do iaer = 1, min(num_bulk_aer, num_odv)
-        !$acc parallel loop async
-        do icol = 1, ncol
-          odv_tmp(icol) = odv_col_aod(icol, iaer)
+      ! Per-aerosol visible OD (ODV_<name>), day-only with fillvalue.
+      ! Without bulk aerosols odv_col_aod is zero-size and gets no device
+      ! copy: a copyin of a zero-size column-block section of it asks the
+      ! runtime for a negative size.
+      if (num_bulk_aer > 0) then
+        !$acc data copyin(odv_col_aod)
+        do iaer = 1, min(num_bulk_aer, num_odv)
+          !$acc parallel loop async
+          do icol = 1, ncol
+            odv_tmp(icol) = odv_col_aod(icol, iaer)
+          end do
+          !$acc parallel loop async
+          do i = 1, nnite
+            odv_tmp(idxnite(i)) = fillvalue
+          end do
+          call history_out_field(trim(odv_names(iaer)), odv_tmp)
         end do
-        !$acc parallel loop async
-        do i = 1, nnite
-          odv_tmp(idxnite(i)) = fillvalue
-        end do
-        call history_out_field(trim(odv_names(iaer)), odv_tmp)
-      end do
+        ! OpenACC: kernels on the async queue; one wait before the data region ends
+        !$acc wait
+        !$acc end data
+      end if
 
       ! Output diagnostics for active climate and diagnostic lists
       do ilist = 0, N_DIAG
