@@ -137,7 +137,8 @@ CONTAINS
       ! garbage without any error, so stop until the components that are
       ! output are copied back to the host (!$acc update self, in
       ! micro_pumas_ccpp_run before proc_rates_device_delete) and this
-      ! check is changed to match.
+      ! check is changed to match. (Better: write them from the device,
+      ! history_out_field accumulates device data, before they are deleted.)
       if (.not. proc_rates_on_host) then
          errflg = 1
          errmsg = 'pumas_diagnostics_run: the PUMAS process rates are on the device ' // &

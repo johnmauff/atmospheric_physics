@@ -108,8 +108,8 @@ subroutine pumas_downstream_exports_run(ncol, micro_nlev, cpair,          &
       end do
    end do
 
-   ! The process rates are host data (micro_pumas_ccpp copies them back
-   ! after micro_pumas_tend): pass the component as a plain array.
+   ! vtrmc is on the device (micro_pumas_ccpp keeps it there until its
+   ! timestep_final): pass the component as a plain array.
    call copy_sedimentation_velocity(ncol, micro_nlev, micro_proc_rates%vtrmc, wsedl)
 
    !$acc end data
@@ -117,7 +117,8 @@ subroutine pumas_downstream_exports_run(ncol, micro_nlev, cpair,          &
 end subroutine pumas_downstream_exports_run
 
 !> WSEDL = vtrmc on the microphysics window, 0 elsewhere. wsedl is present
-!! (the caller's data region); vtrmc is copied in.
+!! (the caller's data region); so is vtrmc (micro_pumas_ccpp keeps its
+!! device copy until timestep_final).
 subroutine copy_sedimentation_velocity(ncol, micro_nlev, vtrmc, wsedl)
 
    use ccpp_kinds,  only: kind_phys
@@ -130,7 +131,7 @@ subroutine copy_sedimentation_velocity(ncol, micro_nlev, vtrmc, wsedl)
 
    integer :: i, k
 
-   !$acc parallel loop gang vector collapse(2) copyin(vtrmc) present(wsedl)
+   !$acc parallel loop gang vector collapse(2) present(vtrmc, wsedl)
    do k = 1, size(wsedl, 2)
       do i = 1, size(wsedl, 1)
          if (i <= ncol .and. k <= micro_nlev) then
