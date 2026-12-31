@@ -55,6 +55,7 @@ contains
     ncol, pver, top_lev, &
     gravit, rair, tmelt, cpair, rh2o, rhoh2o, latvap, &
     pmid, t, wsub, qcld, ast, numliq, deltatin, &
+    constituents, &
     npccn, nacon, ccn, naer2_diag, &
     errmsg, errflg)
 
@@ -82,6 +83,9 @@ contains
     real(kind_phys), intent(in)  :: ast(:, :)
     real(kind_phys), intent(in)  :: numliq(:, :)
     real(kind_phys), intent(in)  :: deltatin
+    ! CCPP constituents: the bulk aerosol mass mixing ratios are read from here
+    ! (located once through the aerosol objects).
+    real(kind_phys), target, intent(in) :: constituents(:, :, :)
     real(kind_phys), intent(out) :: npccn(:, :)
     real(kind_phys), intent(out) :: nacon(:, :, :) ! ncol, pver, num_dust=4
     real(kind_phys), intent(out) :: ccn(:, :, :) ! ncol, pver, psat
@@ -91,8 +95,9 @@ contains
     integer,            intent(out) :: errflg
 
     ! Local variables
-    integer :: i, k, iaermod
+    integer :: i, k, m, iaermod
     real(kind_phys) :: rho(ncol, pver)
+    logical :: have_bam
     class(aerosol_properties), pointer :: aero_props_bam
     class(aerosol_state),      pointer :: aero_state_bam
 
@@ -112,52 +117,83 @@ contains
       end if
       aero_props_bam => null()
     end do
+    have_bam = associated(aero_props_bam) .and. associated(aero_state_bam)
 
-    ! No BAM model found but microp_aero is active (i.e., aquaplanet).
-    ! Zero outputs and return.
-    if (.not. associated(aero_props_bam) .or. &
-        .not. associated(aero_state_bam)) then
-      npccn(:, :)      = 0._kind_phys
-      nacon(:, :, :)   = 0._kind_phys
-      ccn(:, :, :)     = 0._kind_phys
-      naer2_diag(:, :, :) = 0._kind_phys
-      return
+    ! Device data in OpenACC builds: the aerosol number and mass come from the
+    ! device constituents (ndrop_bam_calc), so nothing is copied to the host.
+    ! constituents is mapped first, in its own region: qcld and numliq are
+    ! slices of it, and mapping the whole array after a slice aborts
+    ! ("partially present") when the cap has not put it on the device.
+    !$acc data copyin(constituents)
+    !$acc data copyin(pmid, t, wsub, qcld, ast, numliq) &
+    !$acc      copyout(npccn, nacon, ccn, naer2_diag) create(rho)
+
+    if (.not. have_bam) then
+
+      ! No BAM model found but microp_aero is active (i.e., aquaplanet).
+      ! Zero outputs.
+      !$acc parallel loop gang vector collapse(2) default(present) private(m)
+      do k = 1, pver
+        do i = 1, ncol
+          npccn(i, k) = 0._kind_phys
+          !$acc loop seq
+          do m = 1, size(nacon, 3)
+            nacon(i, k, m) = 0._kind_phys
+          end do
+          !$acc loop seq
+          do m = 1, size(ccn, 3)
+            ccn(i, k, m) = 0._kind_phys
+          end do
+          !$acc loop seq
+          do m = 1, size(naer2_diag, 3)
+            naer2_diag(i, k, m) = 0._kind_phys
+          end do
+        end do
+      end do
+
+    else
+
+      ! Air density on every level (the aerosol mass and number diagnostics
+      ! cover all levels; activation uses top_lev to pver)
+      !$acc parallel loop gang vector collapse(2) default(present)
+      do k = 1, pver
+        do i = 1, ncol
+          rho(i,k) = pmid(i,k)/(rair*t(i,k))
+        end do
+      end do
+
+      call ndrop_bam_calc( &
+        aero_state = aero_state_bam, &
+        ncol       = ncol,           &
+        pver       = pver,           &
+        top_lev    = top_lev,        &
+        gravit     = gravit,         &
+        rair       = rair,           &
+        tmelt      = tmelt,          &
+        cpair      = cpair,          &
+        rh2o       = rh2o,           &
+        rhoh2o     = rhoh2o,         &
+        latvap     = latvap,         &
+        rho        = rho,            &
+        tair       = t,              &
+        wsub       = wsub,           &
+        qcld       = qcld,           &
+        qsmall_in  = qsmall,         &
+        ast        = ast,            &
+        numliq     = numliq,         &
+        deltatin   = deltatin,       &
+        constituents = constituents, & ! below output:
+        npccn      = npccn,          &
+        nacon      = nacon,          &
+        ccn        = ccn,            &
+        naer2_diag = naer2_diag,     &
+        errmsg     = errmsg,         &
+        errflg     = errflg)
+
     end if
 
-    do k = top_lev, pver
-      do i = 1, ncol
-        rho(i,k) = pmid(i,k)/(rair*t(i,k))
-      end do
-    end do
-
-    call ndrop_bam_calc( &
-      aero_state = aero_state_bam, &
-      aero_props = aero_props_bam, &
-      ncol       = ncol,           &
-      pver       = pver,           &
-      top_lev    = top_lev,        &
-      gravit     = gravit,         &
-      rair       = rair,           &
-      tmelt      = tmelt,          &
-      cpair      = cpair,          &
-      rh2o       = rh2o,           &
-      rhoh2o     = rhoh2o,         &
-      latvap     = latvap,         &
-      rho        = rho,            &
-      tair       = t,              &
-      wsub       = wsub,           &
-      qcld       = qcld,           &
-      qsmall_in  = qsmall,         &
-      ast        = ast,            &
-      numliq     = numliq,         &
-      deltatin   = deltatin,       & ! below output:
-      npccn      = npccn,          &
-      nacon      = nacon,          &
-      ccn        = ccn,            &
-      naer2_diag = naer2_diag,     &
-      errmsg     = errmsg,         &
-      errflg     = errflg)
-    if(errflg /= 0) return
+    !$acc end data
+    !$acc end data
 
   end subroutine ndrop_bam_ccpp_run
 

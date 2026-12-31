@@ -54,6 +54,30 @@ module ndrop_bam
   integer :: idxdst3 = -1 ! index in aerosol list for dust3
   integer :: idxdst4 = -1 ! index in aerosol list for dust4
 
+  ! Largest number of bulk aerosols activate's fixed-size work arrays hold
+  ! (device code: no allocation per grid cell). Checked in ndrop_bam_init.
+  integer, parameter :: max_naer = 32
+
+  ! Number per mass of the bulk sulfate aerosol is scaled by this factor
+  ! (bulk_aerosol_state_mod's bam_sulfate_scale, in get_bulk_num_and_mass).
+  real(kind_phys), parameter :: bam_sulfate_scale = 2.0_kind_phys
+
+  ! Per aerosol: .true. if its name starts with 'sulf' (any case), the aerosols
+  ! get_bulk_num_and_mass scales by bam_sulfate_scale.
+  logical, allocatable :: scale_sulfate(:)
+
+  ! Per aerosol: index of its mass mixing ratio in the CCPP constituents array,
+  ! 0 for an aerosol whose mixing ratio is zero (no source), -1 until located
+  ! on the first call of ndrop_bam_calc.
+  integer, allocatable :: aer_cnst_idx(:)
+  logical :: aer_cnst_idx_set = .false.
+
+  ! Module data read by the device code below
+  !$acc declare create(naer_all, idxsul, idxdst2, idxdst3, idxdst4, super, ccnfact, alogsig, &
+  !$acc                exp45logsig, argfactor, amcubefactor, smcritfactor, smcrit, f1, f2, &
+  !$acc                pi, aten, sq2, density_aer, hygro_aer, dispersion_aer, num_to_mass_aer, &
+  !$acc                scale_sulfate, aer_cnst_idx)
+
 contains
 
   ! Initialize constants for droplet activation by bulk aerosols
@@ -114,8 +138,19 @@ contains
       hygro_aer(naer_all), &
       dispersion_aer(naer_all), &
       num_to_mass_aer(naer_all), &
+      scale_sulfate(naer_all), &
+      aer_cnst_idx(naer_all), &
       stat=errflg, errmsg=errmsg)
     if (errflg /= 0) return
+
+    if (naer_all > max_naer) then
+      write (errmsg, *) 'ndrop_bam_init: number of bulk aerosols ', naer_all, &
+                        ' exceeds max_naer = ', max_naer
+      errflg = 1
+      return
+    end if
+    aer_cnst_idx(:) = -1
+    aer_cnst_idx_set = .false.
 
     ! Each BAM bin holds exactly one species, hence species_ndx is always 1.
     do iaer = 1, naer_all
@@ -126,6 +161,7 @@ contains
                               hygro=hygro_aer(iaer), &
                               num_to_mass_aer=num_to_mass_aer(iaer))
       dispersion_aer(iaer) = exp(aero_props_bam%alogsig(iaer))
+      scale_sulfate(iaer) = starts_with_sulf(aername(iaer))
 
       ! Look for sulfate and dust aerosols in this list (Bulk aerosol only)
       if (trim(aername(iaer)) == 'SULFATE') idxsul = iaer
@@ -219,24 +255,46 @@ contains
 
     end do
 
+    !$acc update device(naer_all, idxsul, idxdst2, idxdst3, idxdst4, super, ccnfact, alogsig, &
+    !$acc               exp45logsig, argfactor, amcubefactor, smcritfactor, smcrit, f1, f2, &
+    !$acc               pi, aten, sq2, density_aer, hygro_aer, dispersion_aer, num_to_mass_aer, &
+    !$acc               scale_sulfate)
+
   end subroutine ndrop_bam_init
 
+  ! .true. if name starts with 'sulf' in any case (bulk_aerosol_state_mod's test
+  ! to_lower(aername(:4)) == 'sulf' for the sulfate scale factor)
+  logical function starts_with_sulf(name)
+    character(len=*), intent(in) :: name
+    character(len=4) :: head
+    integer :: i, c
+    head = name
+    do i = 1, 4
+      c = iachar(head(i:i))
+      if (c >= iachar('A') .and. c <= iachar('Z')) head(i:i) = achar(c + 32)
+    end do
+    starts_with_sulf = (head == 'sulf')
+  end function starts_with_sulf
+
   ! BAM droplet activation, contact freezing dust, and CCN diagnostics.
-  ! Computes naer2/maerosol from aerosol state internally via get_bulk_num_and_mass.
+  !
+  ! The aerosol objects are only used to locate each aerosol's mass mixing
+  ! ratio in the constituents array (once, on the first call); the number and
+  ! mass concentrations are then computed from the constituents in device
+  ! kernels with get_bulk_num_and_mass's arithmetic. In OpenACC builds the array
+  ! arguments are device data (the caller maps them).
   subroutine ndrop_bam_calc( &
-    aero_state, aero_props, &
+    aero_state, &
     ncol, pver, top_lev, &
     gravit, rair, tmelt, cpair, rh2o, rhoh2o, latvap, &
     rho, tair, wsub, qcld, qsmall_in, ast, numliq, deltatin, &
+    constituents, &
     npccn, nacon, ccn, naer2_diag, &
     errmsg, errflg)
 
-    use aerosol_properties_mod, only: aerosol_properties
     use aerosol_state_mod, only: aerosol_state
-    use bulk_aerosol_state_mod, only: bulk_aerosol_state
 
     class(aerosol_state), intent(in) :: aero_state
-    class(aerosol_properties), intent(in) :: aero_props
     integer, intent(in)  :: ncol
     integer, intent(in)  :: pver
     integer, intent(in)  :: top_lev
@@ -255,6 +313,7 @@ contains
     real(kind_phys), intent(in)  :: ast(:, :)          ! stratiform_cloud_area_fraction [fraction]
     real(kind_phys), intent(in)  :: numliq(:, :)       ! droplet number (#/kg)
     real(kind_phys), intent(in)  :: deltatin           ! timestep (s)
+    real(kind_phys), target, intent(in) :: constituents(:, :, :) ! CCPP constituents (kg/kg)
     real(kind_phys), intent(out) :: npccn(:, :)        ! droplet number tendency (#/kg/s)
     real(kind_phys), intent(out) :: nacon(:, :, :)      ! contact freezing dust (#/m3), (ncol,pver,4)
     real(kind_phys), intent(out) :: ccn(:, :, :)        ! CCN at 6 supersaturations (#/cm3), (ncol,pver,psat)
@@ -269,61 +328,80 @@ contains
     ! local workspace
     real(kind_phys), allocatable :: naer2(:, :, :)      ! aerosol number concentration [m-3]
     real(kind_phys), allocatable :: maerosol(:, :, :)   ! aerosol mass conc [kg m-3]
-    real(kind_phys) :: lcldm(ncol, pver)
+    real(kind_phys) :: lcldm
     real(kind_phys) :: nact
-    integer  :: i, k, m
+    integer  :: i, k, m, idx
 
     errmsg = ''
     errflg = 0
 
+    ! Locate each aerosol's mass mixing ratio in the constituents array (host,
+    ! first call only; the objects point into the same array).
+    if (.not. aer_cnst_idx_set) then
+      call locate_aerosol_constituents(aero_state, ncol, constituents, errmsg, errflg)
+      if (errflg /= 0) return
+    end if
+
     allocate (naer2(ncol, pver, naer_all), stat=errflg, errmsg=errmsg)
+    if (errflg /= 0) return
     allocate (maerosol(ncol, pver, naer_all), stat=errflg, errmsg=errmsg)
     if (errflg /= 0) return
 
-    ! Compute aerosol number and mass concentrations from aerosol state.
-    ! b4b operation order: (mmr * rho) * ntm [* 2.0 for sulfate].
-    select type (bam => aero_state)
-    type is (bulk_aerosol_state)
-      do m = 1, naer_all
-        call bam%get_bulk_num_and_mass(m, ncol, rho, naer2(:, :, m), maerosol(:, :, m))
-      end do
-    class default
-      errmsg = 'ndrop_bam_calc: aero_state must be bulk_aerosol_state'
-      errflg = 1
-      return
-    end select
+    !$acc data create(naer2, maerosol)
 
-    do k = top_lev, pver
-      do i = 1, ncol
-        lcldm(i, k) = max(ast(i, k), mincld)
+    ! Aerosol number and mass concentrations, as get_bulk_num_and_mass:
+    ! b4b operation order: (mmr * rho) * ntm [* bam_sulfate_scale for sulfate].
+    !$acc parallel loop gang vector collapse(3) default(present) private(idx)
+    do m = 1, naer_all
+      do k = 1, pver
+        do i = 1, ncol
+          idx = aer_cnst_idx(m)
+          if (idx > 0) then
+            maerosol(i, k, m) = constituents(i, k, idx) * rho(i, k)
+          else
+            maerosol(i, k, m) = 0._kind_phys * rho(i, k)
+          end if
+          if (scale_sulfate(m)) then
+            naer2(i, k, m) = maerosol(i, k, m) * num_to_mass_aer(m) * bam_sulfate_scale
+          else
+            naer2(i, k, m) = maerosol(i, k, m) * num_to_mass_aer(m)
+          end if
+        end do
       end do
     end do
 
     ! Droplet activation
-    npccn(:, :) = 0._kind_phys
-    do k = top_lev, pver
+    !$acc parallel loop gang vector collapse(2) default(present) private(lcldm, nact)
+    do k = 1, pver
       do i = 1, ncol
-        if (naer_all > 0 .and. qcld(i, k) >= qsmall_in) then
-          call activate(wsub(i, k), tair(i, k), rho(i, k), naer2(i, k, :), &
-                        naer_all, naer_all, maerosol(i, k, :), &
-                        gravit, rair, tmelt, cpair, rh2o, rhoh2o, latvap, &
-                        nact, errmsg, errflg)
-          if (errflg /= 0) return
-        else
-          nact = 0._kind_phys
+        npccn(i, k) = 0._kind_phys
+        if (k >= top_lev) then
+          lcldm = max(ast(i, k), mincld)
+          if (naer_all > 0 .and. qcld(i, k) >= qsmall_in) then
+            call activate(wsub(i, k), tair(i, k), rho(i, k), naer2, maerosol, i, k, &
+                          naer_all, gravit, rair, tmelt, cpair, rh2o, rhoh2o, latvap, nact)
+          else
+            nact = 0._kind_phys
+          end if
+          npccn(i, k) = (nact*lcldm - numliq(i, k))/deltatin
         end if
-        npccn(i, k) = (nact*lcldm(i, k) - numliq(i, k))/deltatin
       end do
     end do
 
     ! Contact freezing: dust number concentrations for bins 2-4
-    nacon(:, :, :) = 0._kind_phys
-    do k = top_lev, pver
+    !$acc parallel loop gang vector collapse(2) default(present) private(m)
+    do k = 1, pver
       do i = 1, ncol
-        if (tair(i, k) < 269.15_kind_phys) then
-          if (idxdst2 > 0) nacon(i, k, 2) = naer2(i, k, idxdst2)
-          if (idxdst3 > 0) nacon(i, k, 3) = naer2(i, k, idxdst3)
-          if (idxdst4 > 0) nacon(i, k, 4) = naer2(i, k, idxdst4)
+        !$acc loop seq
+        do m = 1, size(nacon, 3)
+          nacon(i, k, m) = 0._kind_phys
+        end do
+        if (k >= top_lev) then
+          if (tair(i, k) < 269.15_kind_phys) then
+            if (idxdst2 > 0) nacon(i, k, 2) = naer2(i, k, idxdst2)
+            if (idxdst3 > 0) nacon(i, k, 3) = naer2(i, k, idxdst3)
+            if (idxdst4 > 0) nacon(i, k, 4) = naer2(i, k, idxdst4)
+          end if
         end if
       end do
     end do
@@ -332,7 +410,16 @@ contains
     call ccn_diag(ncol, pver, top_lev, maerosol, naer2, ccn)
 
     ! Copy naer2 for diagnostic output
-    naer2_diag(:ncol, :, :) = naer2(:ncol, :, :)
+    !$acc parallel loop gang vector collapse(3) default(present)
+    do m = 1, naer_all
+      do k = 1, pver
+        do i = 1, ncol
+          naer2_diag(i, k, m) = naer2(i, k, m)
+        end do
+      end do
+    end do
+
+    !$acc end data
 
     deallocate (naer2, maerosol)
 
@@ -340,17 +427,66 @@ contains
 
 !===============================================================================
 
-  subroutine activate( &
-    wbar, tair, rhoair, na, pmode, &
-    nmode, ma, &
-    gravit, rair, tmelt, cpair, rh2o, rhoh2o, latvap, &
-    nact, errmsg, errflg)
+  ! Find each bulk aerosol's mass mixing ratio in the constituents array: the
+  ! aerosol object's mixing ratio pointer (get_ambient_mmr) is either a
+  ! constituent of this array or, for an aerosol without a source, a zero field.
+  ! Host code, run once.
+  subroutine locate_aerosol_constituents(aero_state, ncol, constituents, errmsg, errflg)
 
-    use shr_spfn_mod, only: erf => shr_spfn_erf
+    use aerosol_state_mod, only: aerosol_state
+
+    class(aerosol_state), intent(in) :: aero_state
+    integer, intent(in) :: ncol
+    real(kind_phys), target, intent(in) :: constituents(:, :, :)
+    character(len=*), intent(out) :: errmsg
+    integer, intent(out) :: errflg
+
+    real(kind_phys), pointer :: mmr(:, :)
+    integer :: m, j
+
+    errmsg = ''
+    errflg = 0
+
+    do m = 1, naer_all
+      call aero_state%get_ambient_mmr(species_ndx=1, bin_ndx=m, mmr=mmr)
+      aer_cnst_idx(m) = 0
+      do j = 1, size(constituents, 3)
+        if (associated(mmr, constituents(:, :, j))) then
+          aer_cnst_idx(m) = j
+          exit
+        end if
+      end do
+      ! Not a constituent: must be the zero field of an aerosol without a
+      ! source. Anything else means the objects point at another array.
+      if (aer_cnst_idx(m) == 0) then
+        if (any(mmr(:ncol, :) /= 0._kind_phys)) then
+          write (errmsg, *) 'ndrop_bam: aerosol ', trim(aername(m)), &
+                            ' mixing ratio is not in the constituents array'
+          errflg = 1
+          return
+        end if
+      end if
+    end do
+
+    aer_cnst_idx_set = .true.
+    !$acc update device(aer_cnst_idx)
+
+  end subroutine locate_aerosol_constituents
+
+!===============================================================================
+
+  subroutine activate( &
+    wbar, tair, rhoair, naer2, maerosol, icol, ilev, &
+    nmode, &
+    gravit, rair, tmelt, cpair, rh2o, rhoh2o, latvap, &
+    nact)
+
+    use atmos_phys_erfc, only: erf => atmos_phys_erf_r8
     use wv_saturation, only: qsat
+    !$acc routine seq
 
     ! calculates number fraction of aerosols activated as CCN
-    ! assumes an internal mixture within each of up to pmode multiple aerosol modes
+    ! assumes an internal mixture within each of up to max_naer multiple aerosol modes
     ! a gaussian spectrum of updrafts can be treated.
 
     !      mks units
@@ -360,13 +496,13 @@ contains
     !      https://doi.org/10.1029/1999JD901161
 
     ! input
-    integer, intent(in) :: pmode         ! dimension of modes
-    integer, intent(in) :: nmode         ! number of aerosol modes
+    integer, intent(in) :: nmode         ! number of aerosol modes (<= max_naer, checked in init)
+    integer, intent(in) :: icol, ilev    ! grid cell of naer2 and maerosol
     real(kind_phys), intent(in) :: wbar          ! grid cell mean vertical velocity (m/s)
     real(kind_phys), intent(in) :: tair          ! air temperature (K)
     real(kind_phys), intent(in) :: rhoair        ! air density (kg/m3)
-    real(kind_phys), intent(in) :: na(pmode)     ! aerosol number concentration (1/m3)
-    real(kind_phys), intent(in) :: ma(pmode)     ! aerosol mass concentration (kg/m3)
+    real(kind_phys), intent(in) :: naer2(:, :, :)    ! aerosol number concentration (1/m3)
+    real(kind_phys), intent(in) :: maerosol(:, :, :) ! aerosol mass concentration (kg/m3)
     real(kind_phys), intent(in) :: gravit        ! gravitational acceleration (m/s2)
     real(kind_phys), intent(in) :: rair          ! dry air gas constant (J/K/kg)
     real(kind_phys), intent(in) :: tmelt         ! freezing point of water (K)
@@ -377,18 +513,14 @@ contains
 
     ! output
     real(kind_phys), intent(out) :: nact         ! number fraction of aerosols activated
-    character(len=*), intent(out) :: errmsg
-    integer, intent(out) :: errflg
 
     ! local variables
-    integer :: maxmodes
-
-    real(kind_phys), allocatable :: volc(:) ! total aerosol volume  concentration (m3/m3)
-    real(kind_phys), allocatable :: eta(:)
-    real(kind_phys), allocatable :: smc(:)
-    real(kind_phys), allocatable :: etafactor2(:)
-    real(kind_phys), allocatable :: amcubeloc(:)
-    real(kind_phys), allocatable :: lnsmloc(:)
+    real(kind_phys) :: volc(max_naer) ! total aerosol volume  concentration (m3/m3)
+    real(kind_phys) :: eta(max_naer)
+    real(kind_phys) :: smc(max_naer)
+    real(kind_phys) :: etafactor2(max_naer)
+    real(kind_phys) :: amcubeloc(max_naer)
+    real(kind_phys) :: lnsmloc(max_naer)
 
     real(kind_phys), parameter   :: pref = 1013.25e2_kind_phys ! reference pressure [Pa]
 
@@ -414,31 +546,11 @@ contains
     real(kind_phys) :: es
     integer  :: m
 
-    errflg = 0
-    errmsg = ''
-
-    maxmodes = naer_all
-    allocate ( &
-      volc(maxmodes), &
-      eta(maxmodes), &
-      smc(maxmodes), &
-      etafactor2(maxmodes), &
-      amcubeloc(maxmodes), &
-      lnsmloc(maxmodes), &
-      stat=errflg, errmsg=errmsg)
-    if (errflg /= 0) return
-
     eta(:) = 0._kind_phys
-
-    if (maxmodes < pmode) then
-      write (errmsg, *) 'ndrop_bam activate: maxmodes,pmode=', maxmodes, pmode
-      errflg = 1
-      return
-    end if
 
     nact = 0._kind_phys
 
-    if (nmode == 1 .and. na(1) < 1.e-20_kind_phys) return
+    if (nmode == 1 .and. naer2(icol, ilev, 1) < 1.e-20_kind_phys) return
 
     if (wbar <= 0._kind_phys) return
 
@@ -464,11 +576,11 @@ contains
         cycle
       end if
       ! internal mixture of aerosols
-      volc(m) = ma(m)/(density_aer(m)) ! only if variable size dist
-      if (volc(m) > 1.e-39_kind_phys .and. na(m) > 1.e-39_kind_phys) then
-        etafactor2(m) = 1._kind_phys/(na(m)*beta*sqrtg)  !fixed or variable size dist
+      volc(m) = maerosol(icol, ilev, m)/(density_aer(m)) ! only if variable size dist
+      if (volc(m) > 1.e-39_kind_phys .and. naer2(icol, ilev, m) > 1.e-39_kind_phys) then
+        etafactor2(m) = 1._kind_phys/(naer2(icol, ilev, m)*beta*sqrtg)  !fixed or variable size dist
         ! number mode radius (m)
-        amcubeloc(m) = (3._kind_phys*volc(m)/(4._kind_phys*pi*exp45logsig(m)*na(m)))  ! only if variable size dist
+        amcubeloc(m) = (3._kind_phys*volc(m)/(4._kind_phys*pi*exp45logsig(m)*naer2(icol, ilev, m)))  ! only if variable size dist
         smc(m) = smcrit(m) ! only for prescribed size dist
 
         if (hygro_aer(m) > 1.e-10_kind_phys) then   ! loop only if variable size dist
@@ -503,29 +615,23 @@ contains
       ! skip aerosols with no dispersion, since they aren't meant to be CCN
       if (dispersion_aer(m) == 0._kind_phys) cycle
       x = 2*(lnsmloc(m) - lnsmax)/(3*sq2*alogsig(m))
-      nact = nact + 0.5_kind_phys*(1._kind_phys - erf(x))*na(m)
+      nact = nact + 0.5_kind_phys*(1._kind_phys - erf(x))*naer2(icol, ilev, m)
     end do
     nact = nact/rhoair ! convert from #/m3 to #/kg
-
-    deallocate ( &
-      volc, &
-      eta, &
-      smc, &
-      etafactor2, &
-      amcubeloc, &
-      lnsmloc)
 
   end subroutine activate
 
 !===============================================================================
 
   subroutine ccn_diag(ncol, pver, top_lev, maerosol, naer2, ccn_out)
-    use shr_spfn_mod, only: erfc => shr_spfn_erfc
+    use atmos_phys_erfc, only: erfc => atmos_phys_erfc_r8
 
     !-------------------------------------------------------------------------------
     !
     ! Compute diagnostic bulk aerosol ccn concentration
     !
+    ! One device thread per grid cell; for each supersaturation the aerosols
+    ! are summed in the original order (m = 1, naer_all).
     !-------------------------------------------------------------------------------
 
     ! Input arguments
@@ -540,60 +646,69 @@ contains
     integer :: i, k, l, m
     real(kind_phys) :: arg
 
-    real(kind_phys) :: amcubesulfate(ncol)  ! cube of dry mode radius (m) of sulfate
-    real(kind_phys) :: smcritsulfate(ncol)  ! critical supersatuation for activation of sulfate
+    real(kind_phys) :: amcubesulfate  ! cube of dry mode radius (m) of sulfate
+    real(kind_phys) :: smcritsulfate  ! critical supersatuation for activation of sulfate
     real(kind_phys) :: ccnfactsulfate
     !-------------------------------------------------------------------------------
 
-    ccn_out(:ncol, :, :) = 0._kind_phys
+    !$acc parallel loop gang vector collapse(2) default(present) &
+    !$acc   private(arg, amcubesulfate, smcritsulfate, ccnfactsulfate)
+    do k = 1, pver
+      do i = 1, ncol
 
-    do k = top_lev, pver
-
-      do m = 1, naer_all
-
-        if (m == idxsul) then
-          ! Lohmann treatment for sulfate has variable size distribution
-          do i = 1, ncol
-            if (naer2(i, k, m) > 0._kind_phys) then
-              amcubesulfate(i) = amcubefactor(m)*maerosol(i, k, m)/(naer2(i, k, m))
-              smcritsulfate(i) = smcritfactor(m)/sqrt(amcubesulfate(i))
-            else
-              smcritsulfate(i) = 1._kind_phys
-            end if
-          end do
-        end if
-
+        !$acc loop seq
         do l = 1, psat
+          ccn_out(i, k, l) = 0._kind_phys
+        end do
 
-          if (m == idxsul) then
-            ! This code is modifying ccnfact for sulfate only.
-            do i = 1, ncol
-              arg = argfactor(m)*log(smcritsulfate(i)/super(l))
-              if (arg < 2) then
-                if (arg < -2) then
-                  ccnfactsulfate = 1.0e-6_kind_phys
-                else
-                  ccnfactsulfate = 0.5e-6_kind_phys*erfc(arg)
-                end if
+        if (k >= top_lev) then
+
+          !$acc loop seq
+          do m = 1, naer_all
+
+            if (m == idxsul) then
+              ! Lohmann treatment for sulfate has variable size distribution
+              if (naer2(i, k, m) > 0._kind_phys) then
+                amcubesulfate = amcubefactor(m)*maerosol(i, k, m)/(naer2(i, k, m))
+                smcritsulfate = smcritfactor(m)/sqrt(amcubesulfate)
               else
-                ccnfactsulfate = 0.0_kind_phys
+                smcritsulfate = 1._kind_phys
               end if
-              ccn_out(i, k, l) = ccn_out(i, k, l) + naer2(i, k, m)*ccnfactsulfate
-            end do
-          else
-            ! Non-sulfate species use ccnfact computed by the init routine
-            ccn_out(:ncol, k, l) = ccn_out(:ncol, k, l) + naer2(:ncol, k, m)*ccnfact(l, m)
-          end if
+            end if
 
-        end do   ! supersaturation
-      end do      ! bulk aerosol
+            !$acc loop seq
+            do l = 1, psat
+
+              if (m == idxsul) then
+                ! This code is modifying ccnfact for sulfate only.
+                arg = argfactor(m)*log(smcritsulfate/super(l))
+                if (arg < 2) then
+                  if (arg < -2) then
+                    ccnfactsulfate = 1.0e-6_kind_phys
+                  else
+                    ccnfactsulfate = 0.5e-6_kind_phys*erfc(arg)
+                  end if
+                else
+                  ccnfactsulfate = 0.0_kind_phys
+                end if
+                ccn_out(i, k, l) = ccn_out(i, k, l) + naer2(i, k, m)*ccnfactsulfate
+              else
+                ! Non-sulfate species use ccnfact computed by the init routine
+                ccn_out(i, k, l) = ccn_out(i, k, l) + naer2(i, k, m)*ccnfact(l, m)
+              end if
+
+            end do   ! supersaturation
+          end do      ! bulk aerosol
+        end if
+      end do
     end do         ! level
 
   end subroutine ccn_diag
 
 !===============================================================================
 
-  pure subroutine maxsat(zeta, eta, nmode, smc, smax)
+  subroutine maxsat(zeta, eta, nmode, smc, smax)
+    !$acc routine seq
 
     ! calculates maximum supersaturation for multiple
     ! competing aerosol modes.
@@ -603,8 +718,8 @@ contains
 
     real(kind_phys), intent(in) :: zeta
     integer, intent(in) :: nmode ! number of modes
-    real(kind_phys), intent(in) :: smc(:) ! critical supersaturation for number mode radius
-    real(kind_phys), intent(in) :: eta(:)
+    real(kind_phys), intent(in) :: smc(max_naer) ! critical supersaturation for number mode radius
+    real(kind_phys), intent(in) :: eta(max_naer)
 
     real(kind_phys), intent(out) :: smax ! maximum supersaturation
 

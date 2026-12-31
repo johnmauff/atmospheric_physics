@@ -1,7 +1,7 @@
 [ccpp-table-properties]
   name = ndrop_bam_ccpp
   type = scheme
-  dependencies = core/ndrop_bam.F90
+  dependencies = core/ndrop_bam.F90, ../../phys_utils/atmos_phys_erfc.F90
 
 [ccpp-arg-table]
   name  = ndrop_bam_ccpp_init
@@ -173,6 +173,12 @@
   units = s
   type = real | kind = kind_phys
   dimensions = ()
+  intent = in
+[ constituents ]
+  standard_name = ccpp_constituents
+  units = none
+  type = real | kind = kind_phys
+  dimensions = (horizontal_loop_extent, vertical_layer_dimension, number_of_ccpp_constituents)
   intent = in
 [ npccn ]
   # tendency of cloud droplet number from aerosol activation (#/kg/s)
