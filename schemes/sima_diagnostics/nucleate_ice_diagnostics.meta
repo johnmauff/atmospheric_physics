@@ -21,114 +21,134 @@
 [ccpp-arg-table]
   name  = nucleate_ice_diagnostics_run
   type  = scheme
+  # memory_space = device below: arguments passed unchanged to history_out_field,
+  # which accumulates device data on the device (gpu-history-accumulate)
 [ nihf ]
   standard_name = tendency_of_ice_nucleation_number_concentration_from_homogeneous_freezing
   units = m-3 s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ niimm ]
   standard_name = tendency_of_ice_nucleation_number_concentration_from_immersion_freezing
   units = m-3 s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ nidep ]
   standard_name = tendency_of_ice_nucleation_number_concentration_from_deposition_nucleation
   units = m-3 s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ nimey ]
   standard_name = tendency_of_ice_nucleation_number_concentration_from_meyers_nucleation
   units = m-3 s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ regm ]
   standard_name = ice_nucleation_regime_temperature_threshold
   units = degC
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ subgrid_diag ]
   standard_name = subgrid_saturation_scaling_factor_diagnostic_for_ice_nucleation
   units = 1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ trop_pd ]
   standard_name = vertical_layer_indicator_of_chemical_tropopause
   units = 1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ fhom ]
   standard_name = fraction_of_cirrus_with_homogeneous_freezing
   units = fraction
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ wice ]
   standard_name = vertical_velocity_reduction_from_preexisting_ice_for_ice_nucleation
   units = m s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ weff ]
   standard_name = effective_vertical_velocity_for_ice_nucleation
   units = m s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ INnso4 ]
   standard_name = tendency_of_sulfate_number_concentration_input_to_ice_nucleation
   units = m-3 s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ INnbc ]
   standard_name = tendency_of_black_carbon_number_concentration_input_to_ice_nucleation
   units = m-3 s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ INndust ]
   standard_name = tendency_of_dust_number_concentration_input_to_ice_nucleation
   units = m-3 s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ INondust ]
   standard_name = tendency_of_dust_number_concentration_output_from_ice_nucleation
   units = m-3 s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ INhet ]
   standard_name = tendency_of_heterogeneous_ice_nuclei_number_concentration
   units = m-3 s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ INhom ]
   standard_name = tendency_of_homogeneous_ice_nuclei_number_concentration
   units = m-3 s-1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ INFrehom ]
   standard_name = frequency_of_homogeneous_ice_nucleation
   units = 1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ INFreIN ]
   standard_name = frequency_of_ice_nucleation
   units = 1
   type = real | kind = kind_phys
   dimensions = (horizontal_loop_extent, vertical_layer_dimension)
   intent = in
+  memory_space = device
 [ errmsg ]
   standard_name = ccpp_error_message
   units = none

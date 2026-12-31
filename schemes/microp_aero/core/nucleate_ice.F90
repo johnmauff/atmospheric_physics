@@ -64,6 +64,16 @@ real(kind_phys), parameter :: gamma4=6.0_kind_phys       ! Gamma(4) = 3!
 
 real(kind_phys) :: ci
 
+! frachom: number of bins of the temperature PDF over (Tmean - 3*detaT, Tmean + 3*detaT),
+! and the PDF value of each bin. The PDF depends only on the bin index, so it is computed
+! once in nucleati_init, with the expression frachom used to evaluate on every call.
+integer, parameter :: frachom_nbin = 200
+real(kind_phys)    :: frachom_pdf_t(frachom_nbin)
+
+! Module data read by the device routines below (set in nucleati_init)
+!$acc declare create(use_preexisting_ice, use_hetfrz_classnuc, use_incloud_nuc, mincld, ci, &
+!$acc                frachom_pdf_t)
+
 !===============================================================================
 contains
 !===============================================================================
@@ -79,6 +89,9 @@ subroutine nucleati_init( &
    real(kind_phys), intent(in) :: pi_in
    real(kind_phys), intent(in) :: mincld_in
 
+   integer         :: i
+   real(kind_phys) :: deta
+
    use_preexisting_ice = use_preexisting_ice_in
    use_hetfrz_classnuc = use_hetfrz_classnuc_in
    use_incloud_nuc     = use_incloud_nuc_in
@@ -87,6 +100,16 @@ subroutine nucleati_init( &
    mincld              = mincld_in
 
    ci = rhoice*pi/6._kind_phys
+
+   ! Temperature PDF of frachom's bins (same expressions as frachom had per call)
+   do i = frachom_nbin, 1, -1
+      deta = (i - 0.5_kind_phys - frachom_nbin/2)*6.0_kind_phys/frachom_nbin
+      frachom_pdf_t(i) = exp(-deta**2.0_kind_phys/2.0_kind_phys)*6.0_kind_phys/ &
+                         (sqrt(2.0_kind_phys*Pi)*frachom_nbin)
+   end do
+
+   !$acc update device(use_preexisting_ice, use_hetfrz_classnuc, use_incloud_nuc, mincld, ci, &
+   !$acc               frachom_pdf_t)
 
 end subroutine nucleati_init
 
@@ -102,6 +125,7 @@ subroutine nucleati(  &
    call_frm_zm_in, add_preexisting_ice_in)
 
    use wv_saturation, only: svp_water, svp_ice
+   !$acc routine seq
 
    ! Input Arguments
    real(kind_phys), intent(in) :: wbar        ! grid cell mean vertical velocity (m/s)
@@ -379,8 +403,11 @@ subroutine nucleati(  &
    nuci=ni + nimey
 
    if(nuci > 9999._kind_phys.or.nuci < 0._kind_phys) then
+#ifndef _OPENACC
+      ! No I/O in device code: OpenACC builds reset nuci without the warning.
       write(iulog, *) 'Warning: incorrect ice nucleation number (nuci reset =0)'
       write(iulog, *) ni, tair, relhum, wbar, nihf, niimm, nidep,deles,esi,dst_num,so4_num
+#endif
       nuci=0._kind_phys
    end if
 
@@ -394,6 +421,7 @@ end subroutine nucleati
 !===============================================================================
 
 pure subroutine heterogeneous_freezing(T,ww,Ns,Nis,Nid)
+   !$acc routine seq
 
     real(kind_phys), intent(in)  :: T, ww, Ns
     real(kind_phys), intent(out) :: Nis, Nid
@@ -427,6 +455,7 @@ end subroutine heterogeneous_freezing
 !===============================================================================
 
 pure subroutine homogeneous_freezing(T,ww,RH,Na,Ni)
+   !$acc routine seq
 
       real(kind_phys), intent(in)  :: T, ww, RH, Na
       real(kind_phys), intent(out) :: Ni
@@ -503,6 +532,7 @@ end subroutine homogeneous_freezing
 !===============================================================================
 
 pure subroutine Vpreice(P_in, T_in, R_in, C_in, S_in, V_out)
+   !$acc routine seq
 
    !  based on  Karcher et al. (2006), https://doi.org/10.1029/2005JD006219
    !  VERTICAL VELOCITY CALCULATED FROM DEPOSITIONAL LOSS TERM
@@ -558,6 +588,7 @@ pure subroutine Vpreice(P_in, T_in, R_in, C_in, S_in, V_out)
 end subroutine Vpreice
 
 pure subroutine frachom(Tmean,RHimean,detaT,fhom)
+   !$acc routine seq
    ! How much fraction of cirrus might reach Shom
    ! base on "A cirrus cloud scheme for general circulation models",
    ! B. Karcher and U. Burkhardt 2008, https://doi.org/10.1002/qj.301
@@ -566,25 +597,25 @@ pure subroutine frachom(Tmean,RHimean,detaT,fhom)
    real(kind_phys), intent(out) :: fhom
 
    real(kind_phys), parameter :: seta = 6132.9_kind_phys  ! K
-   integer,  parameter :: Nbin=200          ! (Tmean - 3*detaT, Tmean + 3*detaT)
 
-   real(kind_phys) :: PDF_T(Nbin)    ! temperature PDF;  ! PDF_T=0  outside (Tmean-3*detaT, Tmean+3*detaT)
-   real(kind_phys) :: Sbin(Nbin)     ! the fluctuations of Si that are driven by the T variations
+   ! The temperature PDF of each bin (zero outside (Tmean-3*detaT, Tmean+3*detaT)) is
+   ! frachom_pdf_t, computed once in nucleati_init.
+   real(kind_phys) :: Sbin           ! the fluctuation of Si driven by the bin's T variation
    real(kind_phys) :: Sihom, deta
+   real(kind_phys) :: Tmean_sq       ! Tmean**2, the same for every bin
    integer  :: i
 
    Sihom = 2.349_kind_phys-Tmean/259.0_kind_phys   ! homogeneous freezing threshold, according to Ren & McKenzie, 2005
    fhom  = 0.0_kind_phys
+   Tmean_sq = Tmean**2.0_kind_phys
 
-   do i = Nbin, 1, -1
+   do i = frachom_nbin, 1, -1
 
-      deta     = (i - 0.5_kind_phys - Nbin/2)*6.0_kind_phys/Nbin   ! PDF_T=0  outside (Tmean-3*detaT, Tmean+3*detaT)
-      Sbin(i)  = RHimean*exp(deta*detaT*seta/Tmean**2.0_kind_phys)
-      PDF_T(i) = exp(-deta**2.0_kind_phys/2.0_kind_phys)*6.0_kind_phys/(sqrt(2.0_kind_phys*Pi)*Nbin)
+      deta = (i - 0.5_kind_phys - frachom_nbin/2)*6.0_kind_phys/frachom_nbin
+      Sbin = RHimean*exp(deta*detaT*seta/Tmean_sq)
 
-
-      if (Sbin(i) >= Sihom) then
-         fhom = fhom + PDF_T(i)
+      if (Sbin >= Sihom) then
+         fhom = fhom + frachom_pdf_t(i)
       else
          exit
       end if

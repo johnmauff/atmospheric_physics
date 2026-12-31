@@ -26,6 +26,10 @@ module nucleate_ice_ccpp
   real(kind_phys), parameter :: mincld_ = 0.0001_kind_phys
   logical,         parameter :: use_nucleati_tendencies_ = .true.
 
+  ! Unit conversions
+  real(kind_phys), parameter :: per_cm3 = 1.e-6_kind_phys  ! m-3 to cm-3
+  real(kind_phys), parameter :: per_m3  = 1.e6_kind_phys   ! cm-3 to m-3
+
   ! Aerosol model flags (determined at init from aerosol_instances)
   logical :: clim_modal_aero_ = .false.
   logical :: clim_carma_aero_ = .false.
@@ -200,6 +204,7 @@ contains
 
   end subroutine nucleate_ice_ccpp_init
 
+
 !> \section arg_table_nucleate_ice_ccpp_run Argument Table
 !! \htmlinclude nucleate_ice_ccpp_run.html
   subroutine nucleate_ice_ccpp_run( &
@@ -211,6 +216,7 @@ contains
     tropLev_chem,                        &
     qsatfac,                             &
     lat,                                 &
+    constituents,                        &
     naai, naai_hom,                      &
     nihf, niimm, nidep, nimey,           &
     regm, subgrid, trop_pd,              &
@@ -228,8 +234,7 @@ contains
 
     ! abstract aerosol interface:
     use aerosol_instances_mod,  only: aerosol_instances_get_props, &
-                                      aerosol_instances_get_state, &
-                                      aerosol_instances_get_num_models
+                                      aerosol_instances_get_state
     use aerosol_properties_mod, only: aerosol_properties
     use aerosol_state_mod,      only: aerosol_state
 
@@ -254,6 +259,11 @@ contains
     integer,          intent(in)  :: tropLev_chem(:)! chemical tropopause level [index]
     real(kind_phys),  intent(in)  :: qsatfac(:, :)  ! subgrid saturation scaling factor [1]
     real(kind_phys),  intent(in)  :: lat(:)         ! latitude [radians]
+
+    ! CCPP constituents: not read here, but the aerosol objects read the aerosol
+    ! mixing ratios from the host copy of this array, which is brought up to date
+    ! below before they are called.
+    real(kind_phys),  intent(in)  :: constituents(:, :, :)
 
     ! Note: below units for naai...nimey are tendencies (with s-1)
     ! as is convention for CAM7 PUMASv1.21+
@@ -304,6 +314,255 @@ contains
     class(aerosol_properties), pointer :: aeroprops
     class(aerosol_state),      pointer :: aerostate
 
+    integer :: i, k, m
+
+    real(kind_phys) :: rho(ncol,pver)
+    real(kind_phys) :: relhum(ncol,pver)
+    real(kind_phys) :: icldm(ncol,pver)
+
+    real(kind_phys) :: dust_num_col(ncol,pver)
+    real(kind_phys) :: sulf_num_col(ncol,pver)
+    real(kind_phys) :: soot_num_col(ncol,pver)
+    real(kind_phys) :: sulf_num_tot_col(ncol,pver)
+
+    real(kind_phys) :: es, qs
+    real(kind_phys) :: so4_num, dst_num, soot_num
+    real(kind_phys) :: oso4_num, odst_num, osoot_num
+    real(kind_phys) :: so4_num_st_cr_tot
+
+    ! Local copies of module settings for the device kernels
+    logical         :: use_preexisting_ice, use_troplev, modal_carma
+    real(kind_phys) :: subgrid_trop, subgrid_strat, strat
+
+    !-------------------------------------------------------------------------------
+
+    errmsg = ''
+    errflg = 0
+    scheme_name = 'nucleatei'
+
+    if (.not. use_nucleati_tendencies_) then
+      ! Legacy path (CAM5/6): unsupported in CAM-SIMA CCPP. If needed, restore
+      ! the concentration outputs (no s-1) in nucleate_ice_cell_finish.
+      errflg = 1
+      errmsg = 'non-CAM7 path for nucleate_ice is unsupported in CCPP'
+      return
+    end if
+
+    nullify(aeroprops)
+    nullify(aerostate)
+
+    !---------------------------------------------------------------------------
+    ! Prepare abstract aerosol properties and state object.
+    !---------------------------------------------------------------------------
+    if (iaermod_selected_ > 0) then
+      aeroprops => aerosol_instances_get_props(iaermod_selected_, list_idx=0)
+      aerostate => aerosol_instances_get_state(iaermod_selected_, list_idx=0)
+    end if
+
+    ! The aerosol objects read the aerosol mixing ratios from the host copy of
+    ! the constituents.
+    if (associated(aerostate)) then
+      !$acc update self(constituents) if_present
+    end if
+
+    use_preexisting_ice = use_preexisting_ice_
+    use_troplev         = nucleate_ice_use_troplev_
+    modal_carma         = clim_modal_carma_
+    subgrid_trop        = nucleate_ice_subgrid_
+    subgrid_strat       = nucleate_ice_subgrid_strat_
+    strat               = nucleate_ice_strat_
+
+    !$acc data copyin(t, pmid, qv, qc, qi, num_ice, wsubi, aist, tropLev_chem, qsatfac, lat) &
+    !$acc      copyout(naai, naai_hom, nihf, niimm, nidep, nimey, regm, subgrid, trop_pd, &
+    !$acc              fhom, wice, weff, INnso4, INnbc, INndust, INondust, INhet, INhom, &
+    !$acc              INFrehom, INFreIN, ptend_q) &
+    !$acc      create(rho, relhum, icldm, dust_num_col, sulf_num_col, soot_num_col, sulf_num_tot_col)
+
+    if (modal_carma) then
+
+      ! MAM / CARMA: the interstitial-to-cloud-borne transfer goes through the
+      ! aerosol objects for every grid cell, so this path runs on the host.
+      call nucleate_ice_run_host(ncol, pver, top_lev, dtime, t, pmid, qv, qc, qi, num_ice, &
+        rair, tmelt, pi, wsubi, aist, tropLev_chem, qsatfac, lat, aeroprops, aerostate, &
+        naai, naai_hom, nihf, niimm, nidep, nimey, regm, subgrid, trop_pd, fhom, wice, weff, &
+        INnso4, INnbc, INndust, INondust, INhet, INhom, INFrehom, INFreIN, ptend_q, &
+        errmsg, errflg)
+
+    else
+
+      ! BAM, or no aerosol model: everything but the aerosol object calls runs
+      ! on the device.
+
+      ! Initialize all outputs; air density; zero number densities
+      !$acc parallel loop gang vector collapse(2) default(present)
+      do k = 1, pver
+        do i = 1, ncol
+          naai(i,k)     = 0._kind_phys
+          naai_hom(i,k) = 0._kind_phys
+          nihf(i,k)     = 0._kind_phys
+          niimm(i,k)    = 0._kind_phys
+          nidep(i,k)    = 0._kind_phys
+          nimey(i,k)    = 0._kind_phys
+          regm(i,k)     = 0._kind_phys
+          trop_pd(i,k)  = 0._kind_phys
+          fhom(i,k)     = 0._kind_phys
+          wice(i,k)     = 0._kind_phys
+          weff(i,k)     = 0._kind_phys
+          INnso4(i,k)   = 0.0_kind_phys
+          INnbc(i,k)    = 0.0_kind_phys
+          INndust(i,k)  = 0.0_kind_phys
+          INondust(i,k) = 0.0_kind_phys
+          INhet(i,k)    = 0.0_kind_phys
+          INhom(i,k)    = 0.0_kind_phys
+          INFrehom(i,k) = 0.0_kind_phys
+          INFreIN(i,k)  = 0.0_kind_phys
+          subgrid(i,k)  = 0._kind_phys
+
+          rho(i,k) = pmid(i,k) / (rair * t(i,k))
+
+          dust_num_col(i,k)     = 0._kind_phys
+          sulf_num_col(i,k)     = 0._kind_phys
+          sulf_num_tot_col(i,k) = 0._kind_phys
+          soot_num_col(i,k)     = 0._kind_phys
+        end do
+      end do
+
+      !$acc parallel loop gang vector collapse(3) default(present)
+      do m = 1, size(ptend_q, 3)
+        do k = 1, size(ptend_q, 2)
+          do i = 1, size(ptend_q, 1)
+            ptend_q(i,k,m) = 0._kind_phys
+          end do
+        end do
+      end do
+
+      ! Chemical tropopause
+      !$acc parallel loop gang vector default(present)
+      do i = 1, ncol
+        trop_pd(i, tropLev_chem(i)) = 1._kind_phys
+      end do
+
+      ! Subgrid saturation factor from the tropopause level, relative humidity
+      ! and ice cloud fraction
+      !$acc parallel loop gang vector collapse(2) default(present) private(es, qs)
+      do k = top_lev, pver
+        do i = 1, ncol
+          if (k <= tropLev_chem(i)) then
+            if (subgrid_strat == -1._kind_phys) then
+              subgrid(i, k) = 1._kind_phys / qsatfac(i, k)
+            else
+              subgrid(i, k) = subgrid_strat
+            end if
+          else
+            if (subgrid_trop == -1._kind_phys) then
+              subgrid(i, k) = 1._kind_phys / qsatfac(i, k)
+            else
+              subgrid(i, k) = subgrid_trop
+            end if
+          end if
+
+          call qsat_water(t(i,k), pmid(i,k), es, qs)
+          relhum(i,k) = qv(i,k) / qs
+          icldm(i,k) = max(aist(i,k), mincld_)
+        end do
+      end do
+
+      ! Number densities [# cm-3] for dust, sulfate, and soot from the aerosol
+      ! objects (host; they read the host constituents updated above).
+      if (associated(aeroprops) .and. associated(aerostate)) then
+        !$acc update self(rho)
+        call aerostate%nuclice_get_numdens( aeroprops, use_preexisting_ice_, &
+                                            ncol, pver, rho, &
+                                            dust_num_col, sulf_num_col, &
+                                            soot_num_col, sulf_num_tot_col )
+        !$acc update device(dust_num_col, sulf_num_col, soot_num_col, sulf_num_tot_col)
+      end if
+
+      ! Column loop: nucleati kernel
+      !$acc parallel loop gang vector collapse(2) default(present) &
+      !$acc   private(so4_num, dst_num, soot_num, oso4_num, odst_num, osoot_num, so4_num_st_cr_tot)
+      do k = top_lev, pver
+        do i = 1, ncol
+          if (t(i,k) < tmelt - 5._kind_phys) then
+
+            ! Set aerosol number for so4, soot, and dust [#/cm3]
+            so4_num = sulf_num_col(i,k)
+            dst_num = dust_num_col(i,k)
+            so4_num_st_cr_tot = sulf_num_tot_col(i,k)
+
+            ! *** Turn off soot nucleation ***
+            ! this mod is reproduced verbatim from CAM as of cam6_4_162
+            ! (hplin, 4/7/26)
+            soot_num = 0.0_kind_phys
+
+            ! PUMAS v1.21+ path (CAM7+)
+            call nucleati( &
+              wsubi(i,k), t(i,k), pmid(i,k), relhum(i,k), icldm(i,k), &
+              qc(i,k), qi(i,k), num_ice(i,k), rho(i,k), &
+              so4_num, dst_num, soot_num, subgrid(i,k), &
+              naai(i,k), nihf(i,k), niimm(i,k), nidep(i,k), nimey(i,k), &
+              wice(i,k), weff(i,k), fhom(i,k), regm(i,k), &
+              oso4_num, odst_num, osoot_num, &
+              call_frm_zm_in=.false., add_preexisting_ice_in=.false.)
+
+            call nucleate_ice_cell_finish(k, tropLev_chem(i), modal_carma, use_troplev, &
+              use_preexisting_ice, strat, pmid(i,k), lat(i), pi, rho(i,k), dtime, &
+              so4_num, so4_num_st_cr_tot, soot_num, dst_num, oso4_num, odst_num, &
+              naai(i,k), naai_hom(i,k), nihf(i,k), niimm(i,k), nidep(i,k), nimey(i,k), &
+              wice(i,k), weff(i,k), fhom(i,k), INnso4(i,k), INnbc(i,k), INndust(i,k), &
+              INondust(i,k), INhet(i,k), INhom(i,k), INFrehom(i,k), INFreIN(i,k))
+
+          end if ! T < tmelt - 5
+        end do ! i
+      end do ! k
+
+    end if
+
+    !$acc end data
+
+  end subroutine nucleate_ice_ccpp_run
+
+  !=============================================================================
+
+  subroutine nucleate_ice_run_host(ncol, pver, top_lev, dtime, t, pmid, qv, qc, qi, num_ice, &
+    rair, tmelt, pi, wsubi, aist, tropLev_chem, qsatfac, lat, aeroprops, aerostate, &
+    naai, naai_hom, nihf, niimm, nidep, nimey, regm, subgrid, trop_pd, fhom, wice, weff, &
+    INnso4, INnbc, INndust, INondust, INhet, INhom, INFrehom, INFreIN, ptend_q, &
+    errmsg, errflg)
+
+    ! Host path of nucleate_ice_ccpp_run for MAM and CARMA, whose
+    ! interstitial-to-cloud-borne transfer goes through the aerosol objects for
+    ! every grid cell. The arguments are device data in OpenACC builds: the
+    ! inputs are copied to the host first and the outputs back to the device at
+    ! the end. The constituents read by the aerosol objects were brought up to
+    ! date on the host by the caller.
+
+    use nucleate_ice,           only: nucleati
+    use wv_saturation,          only: qsat_water
+    use aerosol_properties_mod, only: aerosol_properties
+    use aerosol_state_mod,      only: aerosol_state
+
+    integer,          intent(in)  :: ncol, pver, top_lev
+    real(kind_phys),  intent(in)  :: dtime
+    real(kind_phys),  intent(in)  :: t(:, :), pmid(:, :), qv(:, :), qc(:, :), qi(:, :)
+    real(kind_phys),  intent(in)  :: num_ice(:, :)
+    real(kind_phys),  intent(in)  :: rair, tmelt, pi
+    real(kind_phys),  intent(in)  :: wsubi(:, :), aist(:, :)
+    integer,          intent(in)  :: tropLev_chem(:)
+    real(kind_phys),  intent(in)  :: qsatfac(:, :), lat(:)
+    class(aerosol_properties), pointer :: aeroprops
+    class(aerosol_state),      pointer :: aerostate
+    real(kind_phys),  intent(out) :: naai(:, :), naai_hom(:, :)
+    real(kind_phys),  intent(out) :: nihf(:, :), niimm(:, :), nidep(:, :), nimey(:, :)
+    real(kind_phys),  intent(out) :: regm(:, :), subgrid(:, :), trop_pd(:, :)
+    real(kind_phys),  intent(out) :: fhom(:, :), wice(:, :), weff(:, :)
+    real(kind_phys),  intent(out) :: INnso4(:, :), INnbc(:, :), INndust(:, :), INondust(:, :)
+    real(kind_phys),  intent(out) :: INhet(:, :), INhom(:, :), INFrehom(:, :), INFreIN(:, :)
+    real(kind_phys),  intent(out) :: ptend_q(:, :, :)
+    character(len=*), intent(inout) :: errmsg
+    integer,          intent(inout) :: errflg
+
+    ! Local variables
     integer :: i, k, m, l
     integer :: idxtmp
 
@@ -322,9 +581,8 @@ contains
     real(kind_phys) :: so4_num, dst_num, soot_num
     real(kind_phys) :: oso4_num, odst_num, osoot_num
     real(kind_phys) :: so4_num_st_cr_tot
-    real(kind_phys) :: dso4_num, ramp
 
-    ! Aerosol transfer working arrays (allocated only for MAM/CARMA)
+    ! Aerosol transfer working arrays
     real(kind_phys), allocatable :: size_wght(:,:,:,:)  ! (ncol,pver,nbins,nmaxspc)
     real(kind_phys), allocatable :: amb_num_bins(:,:,:) ! (ncol,pver,nbins)
     real(kind_phys), pointer :: num_col(:,:)
@@ -336,17 +594,7 @@ contains
     real(kind_phys) :: delmmr, delmmr_sum
     real(kind_phys) :: delnum, delnum_sum
 
-    real(kind_phys), parameter :: per_cm3 = 1.e-6_kind_phys  ! m-3 to cm-3
-    real(kind_phys), parameter :: per_m3  = 1.e6_kind_phys   ! cm-3 to m-3
-
-    !-------------------------------------------------------------------------------
-
-    errmsg = ''
-    errflg = 0
-    scheme_name = 'nucleatei'
-
-    nullify(aeroprops)
-    nullify(aerostate)
+    !$acc update self(t, pmid, qv, qc, qi, num_ice, wsubi, aist, tropLev_chem, qsatfac, lat)
 
     ! Initialize all outputs
     naai(:,:)     = 0._kind_phys
@@ -370,14 +618,6 @@ contains
     INhom(:,:)    = 0.0_kind_phys
     INFrehom(:,:) = 0.0_kind_phys
     INFreIN(:,:)  = 0.0_kind_phys
-
-    !---------------------------------------------------------------------------
-    ! Prepare abstract aerosol properties and state object.
-    !---------------------------------------------------------------------------
-    if (iaermod_selected_ > 0) then
-      aeroprops => aerosol_instances_get_props(iaermod_selected_, list_idx=0)
-      aerostate => aerosol_instances_get_state(iaermod_selected_, list_idx=0)
-    end if
 
     ! Allocate aerosol transfer arrays if needed
     if (associated(aeroprops) .and. nbins_ > 0) then
@@ -467,29 +707,15 @@ contains
           ! (hplin, 4/7/26)
           soot_num = 0.0_kind_phys
 
-          if (use_nucleati_tendencies_) then
-            ! PUMAS v1.21+ path (CAM7+)
-            call nucleati( &
-              wsubi(i,k), t(i,k), pmid(i,k), relhum(i,k), icldm(i,k), &
-              qc(i,k), qi(i,k), num_ice(i,k), rho(i,k), &
-              so4_num, dst_num, soot_num, subgrid(i,k), &
-              naai(i,k), nihf(i,k), niimm(i,k), nidep(i,k), nimey(i,k), &
-              wice(i,k), weff(i,k), fhom(i,k), regm(i,k), &
-              oso4_num, odst_num, osoot_num, &
-              call_frm_zm_in=.false., add_preexisting_ice_in=.false.)
-          else
-            ! Legacy path
-            ! (no optional args - defaults to: call_frm_zm = .false.
-            !                       and   add_preexisting_ice = .true)
-            ! this path is unsupported in CAM-SIMA (see below) (hplin, 4/7/26)
-            call nucleati( &
-              wsubi(i,k), t(i,k), pmid(i,k), relhum(i,k), icldm(i,k), &
-              qc(i,k), qi(i,k), num_ice(i,k), rho(i,k), &
-              so4_num, dst_num, soot_num, subgrid(i,k), &
-              naai(i,k), nihf(i,k), niimm(i,k), nidep(i,k), nimey(i,k), &
-              wice(i,k), weff(i,k), fhom(i,k), regm(i,k), &
-              oso4_num, odst_num, osoot_num)
-          end if
+          ! PUMAS v1.21+ path (CAM7+)
+          call nucleati( &
+            wsubi(i,k), t(i,k), pmid(i,k), relhum(i,k), icldm(i,k), &
+            qc(i,k), qi(i,k), num_ice(i,k), rho(i,k), &
+            so4_num, dst_num, soot_num, subgrid(i,k), &
+            naai(i,k), nihf(i,k), niimm(i,k), nidep(i,k), nimey(i,k), &
+            wice(i,k), weff(i,k), fhom(i,k), regm(i,k), &
+            oso4_num, odst_num, osoot_num, &
+            call_frm_zm_in=.false., add_preexisting_ice_in=.false.)
 
           !---------------------------------------------------------------------
           ! MAM / CARMA only:
@@ -564,112 +790,14 @@ contains
 
           end if ! clim_modal_carma_ .and. use_preexisting_ice_
 
-          !---------------------------------------------------------------------
-          ! Polar strat SO4 enhancement
-          !---------------------------------------------------------------------
-          ! Liu&Penner does not generate enough nucleation in the polar winter
-          ! stratosphere, which affects surface area density, dehydration and
-          ! ozone chemistry. Part of this is that there are a larger number of
-          ! particles in the accumulation mode than in the Aitken mode. In volcanic
-          ! periods, the coarse mode may also be important. As a short
-          ! term work around, include the accumulation and coarse mode particles
-          ! and assume a larger fraction of the sulfates nucleate in the polar
-          ! stratosphere.
-          !
-          ! Do not include the tropopause level, as stratospheric aerosols
-          ! only exist above the tropopause level.
-          !
-          ! NOTE: This may still not represent the proper particles that
-          ! participate in nucleation, because it doesn't include STS and NAT
-          ! particles. It may not represent the proper saturation threshold for
-          ! nucleation, and wsubi from CLUBB is probably not representative of
-          ! wave driven variability in the polar stratosphere.
-          if (nucleate_ice_use_troplev_ .and. clim_modal_carma_) then
-            if ((k < tropLev_chem(i)) .and. &
-                (nucleate_ice_strat_ > 0._kind_phys) .and. &
-                (oso4_num > 0._kind_phys)) then
-              dso4_num = max(0._kind_phys, &
-                (nucleate_ice_strat_ * so4_num_st_cr_tot - oso4_num) &
-                * per_m3 / rho(i,k))
-              naai(i,k) = naai(i,k) + dso4_num
-              nihf(i,k) = nihf(i,k) + dso4_num
-            end if
-          else
-            ! Fallback: pressure/latitude heuristic (maintains backwards compatibility)
-            if (pmid(i,k) <= 12500._kind_phys .and. &
-                pmid(i,k) > 100._kind_phys .and. &
-                abs(lat(i)) >= 60._kind_phys * pi / 180._kind_phys) then
-              ramp = 1._kind_phys - min(1._kind_phys, &
-                max(0._kind_phys, (pmid(i,k) - 10000._kind_phys) / 2500._kind_phys))
+          call nucleate_ice_cell_finish(k, tropLev_chem(i), clim_modal_carma_, &
+            nucleate_ice_use_troplev_, use_preexisting_ice_, nucleate_ice_strat_, &
+            pmid(i,k), lat(i), pi, rho(i,k), dtime, &
+            so4_num, so4_num_st_cr_tot, soot_num, dst_num, oso4_num, odst_num, &
+            naai(i,k), naai_hom(i,k), nihf(i,k), niimm(i,k), nidep(i,k), nimey(i,k), &
+            wice(i,k), weff(i,k), fhom(i,k), INnso4(i,k), INnbc(i,k), INndust(i,k), &
+            INondust(i,k), INhet(i,k), INhom(i,k), INFrehom(i,k), INFreIN(i,k))
 
-              if (oso4_num > 0._kind_phys) then
-                dso4_num = (max(oso4_num, ramp * nucleate_ice_strat_ * so4_num) &
-                  - oso4_num) * per_m3 / rho(i,k)
-                naai(i,k) = naai(i,k) + dso4_num
-                nihf(i,k) = nihf(i,k) + dso4_num
-              end if
-            end if
-          end if
-
-          !---------------------------------------------------------------------
-          ! Convert to tendencies for PUMAS (CAM7+)
-          !---------------------------------------------------------------------
-          if (use_nucleati_tendencies_) then
-            ! ^^ this flag was previously CAM7+
-            ! PUMAS v1.21+ path: convert to tendencies [1/kg/s] and [1/m3/s]
-
-            naai_hom(i,k) = nihf(i,k) / dtime
-            naai(i,k) = naai(i,k) / dtime
-
-            ! output activated ice (convert from # kg-1 to # m-3 s-1)
-            nihf(i,k)  = nihf(i,k)  * rho(i,k) / dtime
-            niimm(i,k) = niimm(i,k) * rho(i,k) / dtime
-            nidep(i,k) = nidep(i,k) * rho(i,k) / dtime
-            nimey(i,k) = nimey(i,k) * rho(i,k) / dtime
-
-            if (use_preexisting_ice_) then
-              INnso4(i,k)  = so4_num  * per_m3 / dtime  ! # cm-3 -> # m-3 s-1
-              INnbc(i,k)   = soot_num * per_m3 / dtime
-              INndust(i,k) = dst_num  * per_m3 / dtime
-              INondust(i,k)= odst_num * per_m3 / dtime
-              INFreIN(i,k) = 1.0_kind_phys        ! 1, ice nucleation occurred
-              INhet(i,k) = (niimm(i,k) + nidep(i,k))  ! # m-3 s-1, nimey not in cirrus
-              INhom(i,k) = nihf(i,k)                   ! # m-3 s-1
-              if (INhom(i,k) > 1e3_kind_phys) then     ! > 1/L
-                INFrehom(i,k) = 1.0_kind_phys           ! 1, hom freezing occurred
-              end if
-
-              ! exclude no ice nucleation
-              if ((INFrehom(i,k) < 0.5_kind_phys) .and. &
-                  (INhet(i,k)    < 1.0_kind_phys)) then
-                INnso4(i,k)   = 0.0_kind_phys
-                INnbc(i,k)    = 0.0_kind_phys
-                INndust(i,k)  = 0.0_kind_phys
-                INondust(i,k) = 0.0_kind_phys
-                INFreIN(i,k)  = 0.0_kind_phys
-                INhet(i,k)    = 0.0_kind_phys
-                INhom(i,k)    = 0.0_kind_phys
-                INFrehom(i,k) = 0.0_kind_phys
-                wice(i,k)     = 0.0_kind_phys
-                weff(i,k)     = 0.0_kind_phys
-                fhom(i,k)     = 0.0_kind_phys
-              end if
-            end if
-          else
-            ! Legacy path (CAM5/6): unsupported in CAM-SIMA CCPP.
-            ! Kept commented for reference. If needed, uncomment and
-            ! change output units from tendencies to concentrations.
-            !
-            ! naai_hom(i,k) = nihf(i,k)
-            ! nihf(i,k)  = nihf(i,k)  * rho(i,k)
-            ! niimm(i,k) = niimm(i,k) * rho(i,k)
-            ! nidep(i,k) = nidep(i,k) * rho(i,k)
-            ! nimey(i,k) = nimey(i,k) * rho(i,k)
-
-            errflg = 1
-            errmsg = 'non-CAM7 path for nucleate_ice is unsupported in CCPP'
-            return
-          end if ! use_nucleati_tendencies_
         end if ! T < tmelt - 5
       end do ! i
     end do ! k
@@ -678,6 +806,130 @@ contains
     if (allocated(size_wght)) deallocate(size_wght)
     if (allocated(amb_num_bins)) deallocate(amb_num_bins)
 
-  end subroutine nucleate_ice_ccpp_run
+    !$acc update device(naai, naai_hom, nihf, niimm, nidep, nimey, regm, subgrid, trop_pd, &
+    !$acc               fhom, wice, weff, INnso4, INnbc, INndust, INondust, INhet, INhom, &
+    !$acc               INFrehom, INFreIN, ptend_q)
+
+  end subroutine nucleate_ice_run_host
+
+  !=============================================================================
+
+  subroutine nucleate_ice_cell_finish(k, troplev, modal_carma, use_troplev, &
+    use_preexisting_ice, strat, pmid, lat, pi, rho, dtime, &
+    so4_num, so4_num_st_cr_tot, soot_num, dst_num, oso4_num, odst_num, &
+    naai, naai_hom, nihf, niimm, nidep, nimey, wice, weff, fhom, &
+    INnso4, INnbc, INndust, INondust, INhet, INhom, INFrehom, INFreIN)
+
+    ! One grid cell after nucleati (and, for MAM/CARMA, the aerosol transfer):
+    ! polar stratospheric sulfate enhancement, then conversion to tendencies.
+    ! Shared by the device path and the host path of nucleate_ice_ccpp_run.
+    !$acc routine seq
+
+    integer,         intent(in)    :: k            ! vertical level [index]
+    integer,         intent(in)    :: troplev      ! chemical tropopause level [index]
+    logical,         intent(in)    :: modal_carma  ! MAM or CARMA aerosol
+    logical,         intent(in)    :: use_troplev  ! nucleate_ice_use_troplev
+    logical,         intent(in)    :: use_preexisting_ice
+    real(kind_phys), intent(in)    :: strat        ! nucleate_ice_strat
+    real(kind_phys), intent(in)    :: pmid, lat, pi, rho, dtime
+    real(kind_phys), intent(in)    :: so4_num, so4_num_st_cr_tot, soot_num, dst_num
+    real(kind_phys), intent(in)    :: oso4_num, odst_num
+    real(kind_phys), intent(inout) :: naai, naai_hom, nihf, niimm, nidep, nimey
+    real(kind_phys), intent(inout) :: wice, weff, fhom
+    real(kind_phys), intent(inout) :: INnso4, INnbc, INndust, INondust
+    real(kind_phys), intent(inout) :: INhet, INhom, INFrehom, INFreIN
+
+    real(kind_phys) :: dso4_num, ramp
+
+    !---------------------------------------------------------------------
+    ! Polar strat SO4 enhancement
+    !---------------------------------------------------------------------
+    ! Liu&Penner does not generate enough nucleation in the polar winter
+    ! stratosphere, which affects surface area density, dehydration and
+    ! ozone chemistry. Part of this is that there are a larger number of
+    ! particles in the accumulation mode than in the Aitken mode. In volcanic
+    ! periods, the coarse mode may also be important. As a short
+    ! term work around, include the accumulation and coarse mode particles
+    ! and assume a larger fraction of the sulfates nucleate in the polar
+    ! stratosphere.
+    !
+    ! Do not include the tropopause level, as stratospheric aerosols
+    ! only exist above the tropopause level.
+    !
+    ! NOTE: This may still not represent the proper particles that
+    ! participate in nucleation, because it doesn't include STS and NAT
+    ! particles. It may not represent the proper saturation threshold for
+    ! nucleation, and wsubi from CLUBB is probably not representative of
+    ! wave driven variability in the polar stratosphere.
+    if (use_troplev .and. modal_carma) then
+      if ((k < troplev) .and. &
+          (strat > 0._kind_phys) .and. &
+          (oso4_num > 0._kind_phys)) then
+        dso4_num = max(0._kind_phys, &
+          (strat * so4_num_st_cr_tot - oso4_num) &
+          * per_m3 / rho)
+        naai = naai + dso4_num
+        nihf = nihf + dso4_num
+      end if
+    else
+      ! Fallback: pressure/latitude heuristic (maintains backwards compatibility)
+      if (pmid <= 12500._kind_phys .and. &
+          pmid > 100._kind_phys .and. &
+          abs(lat) >= 60._kind_phys * pi / 180._kind_phys) then
+        ramp = 1._kind_phys - min(1._kind_phys, &
+          max(0._kind_phys, (pmid - 10000._kind_phys) / 2500._kind_phys))
+
+        if (oso4_num > 0._kind_phys) then
+          dso4_num = (max(oso4_num, ramp * strat * so4_num) &
+            - oso4_num) * per_m3 / rho
+          naai = naai + dso4_num
+          nihf = nihf + dso4_num
+        end if
+      end if
+    end if
+
+    !---------------------------------------------------------------------
+    ! Convert to tendencies for PUMAS (CAM7+)
+    ! PUMAS v1.21+ path: convert to tendencies [1/kg/s] and [1/m3/s]
+    !---------------------------------------------------------------------
+    naai_hom = nihf / dtime
+    naai = naai / dtime
+
+    ! output activated ice (convert from # kg-1 to # m-3 s-1)
+    nihf  = nihf  * rho / dtime
+    niimm = niimm * rho / dtime
+    nidep = nidep * rho / dtime
+    nimey = nimey * rho / dtime
+
+    if (use_preexisting_ice) then
+      INnso4  = so4_num  * per_m3 / dtime  ! # cm-3 -> # m-3 s-1
+      INnbc   = soot_num * per_m3 / dtime
+      INndust = dst_num  * per_m3 / dtime
+      INondust= odst_num * per_m3 / dtime
+      INFreIN = 1.0_kind_phys        ! 1, ice nucleation occurred
+      INhet = (niimm + nidep)        ! # m-3 s-1, nimey not in cirrus
+      INhom = nihf                   ! # m-3 s-1
+      if (INhom > 1e3_kind_phys) then     ! > 1/L
+        INFrehom = 1.0_kind_phys          ! 1, hom freezing occurred
+      end if
+
+      ! exclude no ice nucleation
+      if ((INFrehom < 0.5_kind_phys) .and. &
+          (INhet    < 1.0_kind_phys)) then
+        INnso4   = 0.0_kind_phys
+        INnbc    = 0.0_kind_phys
+        INndust  = 0.0_kind_phys
+        INondust = 0.0_kind_phys
+        INFreIN  = 0.0_kind_phys
+        INhet    = 0.0_kind_phys
+        INhom    = 0.0_kind_phys
+        INFrehom = 0.0_kind_phys
+        wice     = 0.0_kind_phys
+        weff     = 0.0_kind_phys
+        fhom     = 0.0_kind_phys
+      end if
+    end if
+
+  end subroutine nucleate_ice_cell_finish
 
 end module nucleate_ice_ccpp
